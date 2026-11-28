@@ -113,7 +113,7 @@ try {
     Assert-Is (Get-OverriddenConfig $rowWithout) $null 'no override: nothing for Save as config to write'
     $vision = Join-Path $TempDir 'src\strata-vision.json'
     '{"exe":"x","args":["--native","m.gguf","--vision"],"vision":{"gpu":true,"max_tokens":1024,"mmproj":"p.gguf"}}' | Set-Content -LiteralPath $vision -Encoding ascii
-    $ui = New-Ui '(config)' '(config)' '(config)' '' '4096 (scanned pages)'
+    $ui = New-Ui '(config)' '(config)' '(config)' '' '4096'
     $c = Get-RunCfg ([pscustomobject]@{ Path = $vision; File = 'strata-vision.json' })
     Assert-Is "$($c.vision.max_tokens) $($c.vision.gpu) $($c.vision.mmproj) $($c.args -join ' ')" '4096 True p.gguf --native m.gguf --vision' 'image detail 4096: vision.max_tokens set, the rest of the section and the args kept'
     $msg = try { [void](Get-EffectiveConfig $rowWithout); 'no error' } catch { $_.Exception.Message }

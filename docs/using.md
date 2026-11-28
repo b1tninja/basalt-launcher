@@ -113,8 +113,9 @@ original's port and model name, so run one of the two at a time.
 ### Image detail
 
 A model with the picture reader turns each picture into at most `vision.max_tokens` tokens (setup writes 1,024), however
-large the picture is, so small print in a scanned page can come out wrong. The Launch tab's **Image detail** raises the
-limit for a launch (2,048, 4,096, 8,192 or 16,384; never unlimited, since one picture once became 93,700 tokens).
+large the picture is. The Launch tab's **Image detail** raises the limit for a launch (2,048, 4,096, 8,192 or 16,384;
+never unlimited, since one picture once became 93,700 tokens); it starts at the config's own each time Strata Launcher
+opens. More tokens is not a sure gain for reading small print, so measure it on your own pictures before keeping it.
 Each picture then takes more of the context, and the reader needs more GPU memory while it reads: about 1,536 MiB at
 1,024 tokens and 3,674 MiB at 16,384, by Strata's own estimate, which the hint beside the box shows. Up to 4,096 that
 fits in the 2,048 MiB reserve the server keeps for the reader; above it, raise the VRAM reserve or use GPU sharing:

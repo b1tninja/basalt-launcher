@@ -271,7 +271,7 @@ if ($StrataRoot) { $settings.StrataRoot = Clean-Path $StrataRoot }
                 <ColumnDefinition Width="*"/>
               </Grid.ColumnDefinitions>
               <TextBlock Grid.Column="0" Text="Image detail" Style="{StaticResource Label}"/>
-              <ComboBox Grid.Column="1" x:Name="ImgBox" ToolTip="vision.max_tokens: at most this many tokens per picture. More keeps small print readable (scanned pages, screenshots), but each picture takes more of the context and the picture reader needs more GPU memory while it reads. Setup writes 1024."/>
+              <ComboBox Grid.Column="1" x:Name="ImgBox" ToolTip="vision.max_tokens: at most this many tokens per picture (setup writes 1024, and (config) keeps the config's). More gives a large picture more detail, but each picture takes more of the context and the picture reader needs more GPU memory while it reads. It did not make OCR of scanned pages more accurate in one test, so try it before relying on it."/>
               <TextBlock Grid.Column="3" x:Name="ImgHint" Style="{StaticResource Hint}" VerticalAlignment="Center" TextWrapping="Wrap"/>
             </Grid>
             <Grid Margin="0,0,0,6">
@@ -4184,7 +4184,7 @@ $ui.FitChk.IsChecked = [bool]$settings.FitMaxTokens
 $ui.MtpBox.ItemsSource = @('(config)', 'on', 'off (prompt lookup only)'); $ui.MtpBox.SelectedIndex = 0
 $ui.SpecBox.ItemsSource = @('(config)') + @(1..8 | ForEach-Object { [string]$_ }); $ui.SpecBox.SelectedIndex = 0
 $ui.ShareBox.ItemsSource = @('(config)', 'elastic (give memory back on request)', 'off (whole cache at start)'); $ui.ShareBox.SelectedIndex = 0
-$ui.ImgBox.ItemsSource = @('(config)', '1024 (setup)', '2048', '4096 (scanned pages)', '8192', '16384 (largest)'); $ui.ImgBox.SelectedIndex = 0
+$ui.ImgBox.ItemsSource = @('(config)', '1024 (setup)', '2048', '4096', '8192', '16384 (largest)'); $ui.ImgBox.SelectedIndex = 0
 $ui.ImgBox.Add_SelectionChanged({ Update-ImageHint })
 $ui.CtxBox.Add_SelectionChanged({ $window.Dispatcher.BeginInvoke([action]{ Update-CtxHint }) | Out-Null })
 $ui.CtxBox.AddHandler([System.Windows.Controls.Primitives.TextBoxBase]::TextChangedEvent, [System.Windows.Controls.TextChangedEventHandler]{ Update-CtxHint })
