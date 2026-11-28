@@ -110,6 +110,16 @@ Measured on an RTX 5090 (32 GB), Qwen3.8-Flash-Next NVFP4 at 131K context, 300-t
 Elastic) as `strata-<name>-shared.json` beside it, so the shared setup is one entry in the list. It keeps the
 original's port and model name, so run one of the two at a time.
 
+### Image detail
+
+A model with the picture reader turns each picture into at most `vision.max_tokens` tokens (setup writes 1,024), however
+large the picture is, so small print in a scanned page can come out wrong. The Launch tab's **Image detail** raises the
+limit for a launch (2,048, 4,096, 8,192 or 16,384; never unlimited, since one picture once became 93,700 tokens).
+Each picture then takes more of the context, and the reader needs more GPU memory while it reads: about 1,536 MiB at
+1,024 tokens and 3,674 MiB at 16,384, by Strata's own estimate, which the hint beside the box shows. Up to 4,096 that
+fits in the 2,048 MiB reserve the server keeps for the reader; above it, raise the VRAM reserve or use GPU sharing:
+Elastic, or the slower CPU reader reads the picture. Save as config... keeps it as a config of its own.
+
 ## Coding with Continuous
 
 **Open VS Code** (Launch tab) is the way to code against the local model. It uses

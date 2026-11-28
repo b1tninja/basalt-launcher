@@ -66,11 +66,11 @@ Invoke-Expression (Get-FunctionText $gui @('Get-EffectiveConfig', 'Get-Overridde
 $TempDir = Join-Path $env:TEMP ('strata-launcher-tests-' + [Guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path (Join-Path $TempDir 'data\mtp\rt') | Out-Null
 Set-Content -LiteralPath (Join-Path $TempDir 'data\mtp\rt\experts.bin') -Value 'x'
-function New-Ui([string]$Mtp = '(config)', [string]$Spec = '(config)', [string]$Share = '(config)', [string]$Vram = '') {
+function New-Ui([string]$Mtp = '(config)', [string]$Spec = '(config)', [string]$Share = '(config)', [string]$Vram = '', [string]$Img = '(config)') {
     [pscustomobject]@{ CtxBox = [pscustomobject]@{ Text = '(config)' }; ExtraBox = [pscustomobject]@{ Text = '' }
         VramBox = [pscustomobject]@{ Text = $Vram }; FitChk = [pscustomobject]@{ IsChecked = $false }
         MtpBox = [pscustomobject]@{ SelectedItem = $Mtp }; SpecBox = [pscustomobject]@{ SelectedItem = $Spec }
-        ShareBox = [pscustomobject]@{ SelectedItem = $Share }
+        ShareBox = [pscustomobject]@{ SelectedItem = $Share }; ImgBox = [pscustomobject]@{ SelectedItem = $Img }
         DataBox = [pscustomobject]@{ Text = (Join-Path $TempDir 'data') } }
 }
 function Get-RunCfg($Row) { Get-Content -LiteralPath (Get-EffectiveConfig $Row) -Raw | ConvertFrom-Json }
@@ -111,6 +111,15 @@ try {
     Assert-Is "$($c.vram_elastic) $($c.args -join ' ')" 'False --native m.gguf' 'off: an elastic config runs with one cache block'
     $ui = New-Ui
     Assert-Is (Get-OverriddenConfig $rowWithout) $null 'no override: nothing for Save as config to write'
+    $vision = Join-Path $TempDir 'src\strata-vision.json'
+    '{"exe":"x","args":["--native","m.gguf","--vision"],"vision":{"gpu":true,"max_tokens":1024,"mmproj":"p.gguf"}}' | Set-Content -LiteralPath $vision -Encoding ascii
+    $ui = New-Ui '(config)' '(config)' '(config)' '' '4096 (scanned pages)'
+    $c = Get-RunCfg ([pscustomobject]@{ Path = $vision; File = 'strata-vision.json' })
+    Assert-Is "$($c.vision.max_tokens) $($c.vision.gpu) $($c.vision.mmproj) $($c.args -join ' ')" '4096 True p.gguf --native m.gguf --vision' 'image detail 4096: vision.max_tokens set, the rest of the section and the args kept'
+    $msg = try { [void](Get-EffectiveConfig $rowWithout); 'no error' } catch { $_.Exception.Message }
+    Assert-Is ($msg -like 'Image detail: strata-without.json has no picture reader*') $true 'image detail on a config without a picture reader says so'
+    Invoke-Expression (Get-FunctionText $gui @('Get-ReaderNeedMib'))
+    Assert-Is ((1024, 4096, 16384, 0, 300 | ForEach-Object { Get-ReaderNeedMib $_ }) -join ' ') '1536 1964 3674 3674 1536' 'the reader''s VRAM need follows Strata''s reader_room estimate'
 } finally { Remove-Item -LiteralPath $TempDir -Recurse -Force -ErrorAction SilentlyContinue }
 
 # ---------------------------------------------------------------- PC tab: RAM, PCIe links, drives

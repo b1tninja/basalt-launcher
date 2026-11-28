@@ -268,6 +268,17 @@ if ($StrataRoot) { $settings.StrataRoot = Clean-Path $StrataRoot }
                 <ColumnDefinition Width="110"/>
                 <ColumnDefinition Width="200"/>
                 <ColumnDefinition Width="24"/>
+                <ColumnDefinition Width="*"/>
+              </Grid.ColumnDefinitions>
+              <TextBlock Grid.Column="0" Text="Image detail" Style="{StaticResource Label}"/>
+              <ComboBox Grid.Column="1" x:Name="ImgBox" ToolTip="vision.max_tokens: at most this many tokens per picture. More keeps small print readable (scanned pages, screenshots), but each picture takes more of the context and the picture reader needs more GPU memory while it reads. Setup writes 1024."/>
+              <TextBlock Grid.Column="3" x:Name="ImgHint" Style="{StaticResource Hint}" VerticalAlignment="Center" TextWrapping="Wrap"/>
+            </Grid>
+            <Grid Margin="0,0,0,6">
+              <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="110"/>
+                <ColumnDefinition Width="200"/>
+                <ColumnDefinition Width="24"/>
                 <ColumnDefinition Width="110"/>
                 <ColumnDefinition Width="90"/>
                 <ColumnDefinition Width="*"/>
@@ -983,7 +994,8 @@ function Get-OverriddenConfig($Row) {
     if ($spec -notmatch '^\d+$') { $spec = '' }
     $share = [string]$ui.ShareBox.SelectedItem
     if ($share -notmatch '^(elastic|off)') { $share = '' }
-    if (-not $ctx -and -not $extra -and -not $vram -and -not $fit -and -not $mtp -and -not $spec -and -not $share) { return $null }
+    $img = [regex]::Match([string]$ui.ImgBox.SelectedItem, '^\d+').Value
+    if (-not $ctx -and -not $extra -and -not $vram -and -not $fit -and -not $mtp -and -not $spec -and -not $share -and -not $img) { return $null }
     $cfg = Get-Content -LiteralPath $Row.Path -Raw | ConvertFrom-Json
     $list = New-Object System.Collections.Generic.List[string]
     foreach ($a in $cfg.args) { $list.Add([string]$a) }
@@ -1007,8 +1019,27 @@ function Get-OverriddenConfig($Row) {
         Remove-Arg $list '--vram-elastic' -Switch
         $cfg | Add-Member -NotePropertyName vram_elastic -NotePropertyValue ($share -like 'elastic*') -Force
     }
+    if ($img) {
+        if (-not $cfg.vision) { throw "Image detail: $($Row.File) has no picture reader (no vision section). Strata's setup adds one with --vision." }
+        $cfg.vision | Add-Member -NotePropertyName max_tokens -NotePropertyValue ([int]$img) -Force
+    }
     $cfg.args = $list.ToArray()
     return $cfg
+}
+
+function Get-ReaderNeedMib([int]$MaxTokens) {
+    # The GPU picture reader's need of the card at an image limit, as Strata estimates it (strata_control/reader_room.py):
+    # 1,536 MiB at 1,024 tokens, 3,674 measured at 16,384, a straight line between; 0 (no limit) counts as 16,384.
+    $limit = if ($MaxTokens -eq 0) { 16384 } else { [Math]::Min([Math]::Max($MaxTokens, 1024), 16384) }
+    [int][Math]::Ceiling(1536 + ($limit - 1024) * (3674 - 1536) / (16384 - 1024))
+}
+
+function Update-ImageHint {
+    $img = [regex]::Match([string]$ui.ImgBox.SelectedItem, '^\d+').Value
+    if (-not $img) { $ui.ImgHint.Text = ''; return }
+    $need = Get-ReaderNeedMib ([int]$img)
+    $room = if ($need -le 2048) { 'which the 2048 MiB VRAM reserve the server keeps for it covers' } else { "more than the 2048 MiB VRAM reserve the server keeps for it: set VRAM reserve to $need, or GPU sharing: Elastic, or the CPU reader reads it (slower)" }
+    $ui.ImgHint.Text = "A picture takes up to $img tokens of the context. The picture reader needs about $need MiB of GPU memory while it reads, $room."
 }
 
 function Get-PortListeners([int]$Port) {
@@ -3387,10 +3418,10 @@ function Save-ConfigAs {
 function Save-LaunchVariant($Row) {
     # The Launch tab's overrides kept as a config of their own (a shared-GPU profile, a shorter context...).
     try { $cfg = Get-OverriddenConfig $Row } catch { [System.Windows.MessageBox]::Show($_.Exception.Message, 'Strata') | Out-Null; return }
-    if (-not $cfg) { [System.Windows.MessageBox]::Show('No override is set above, so the new config would be the same as this one. Set the context, VRAM reserve, GPU sharing or MTP first.', 'Strata') | Out-Null; return }
+    if (-not $cfg) { [System.Windows.MessageBox]::Show('No override is set above, so the new config would be the same as this one. Set the context, VRAM reserve, GPU sharing, image detail or MTP first.', 'Strata') | Out-Null; return }
     Add-Type -AssemblyName Microsoft.VisualBasic
     $base = [IO.Path]::GetFileNameWithoutExtension($Row.File) -replace '^strata-', ''
-    $suffix = if ($cfg.vram_elastic -eq $true) { 'shared' } else { 'variant' }
+    $suffix = if ($cfg.vram_elastic -eq $true) { 'shared' } elseif ([string]$ui.ImgBox.SelectedItem -match '^\d') { "img$([regex]::Match([string]$ui.ImgBox.SelectedItem, '^\d+').Value)" } else { 'variant' }
     $name = [Microsoft.VisualBasic.Interaction]::InputBox(
         "A name for the new config (saved as strata-<name>.json beside the others), with this launch's overrides in it. It keeps this one's port and model_name, so run one of the two at a time.",
         'Save as config', "$base-$suffix")
@@ -4153,6 +4184,8 @@ $ui.FitChk.IsChecked = [bool]$settings.FitMaxTokens
 $ui.MtpBox.ItemsSource = @('(config)', 'on', 'off (prompt lookup only)'); $ui.MtpBox.SelectedIndex = 0
 $ui.SpecBox.ItemsSource = @('(config)') + @(1..8 | ForEach-Object { [string]$_ }); $ui.SpecBox.SelectedIndex = 0
 $ui.ShareBox.ItemsSource = @('(config)', 'elastic (give memory back on request)', 'off (whole cache at start)'); $ui.ShareBox.SelectedIndex = 0
+$ui.ImgBox.ItemsSource = @('(config)', '1024 (setup)', '2048', '4096 (scanned pages)', '8192', '16384 (largest)'); $ui.ImgBox.SelectedIndex = 0
+$ui.ImgBox.Add_SelectionChanged({ Update-ImageHint })
 $ui.CtxBox.Add_SelectionChanged({ $window.Dispatcher.BeginInvoke([action]{ Update-CtxHint }) | Out-Null })
 $ui.CtxBox.AddHandler([System.Windows.Controls.Primitives.TextBoxBase]::TextChangedEvent, [System.Windows.Controls.TextChangedEventHandler]{ Update-CtxHint })
 $ui.ConfigList.Add_SelectionChanged({
