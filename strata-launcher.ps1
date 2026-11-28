@@ -251,6 +251,25 @@ if ($StrataRoot) { $settings.StrataRoot = Clean-Path $StrataRoot }
                 <ColumnDefinition Width="24"/>
                 <ColumnDefinition Width="110"/>
                 <ColumnDefinition Width="90"/>
+                <ColumnDefinition Width="Auto"/>
+                <ColumnDefinition Width="Auto"/>
+                <ColumnDefinition Width="*"/>
+              </Grid.ColumnDefinitions>
+              <TextBlock Grid.Column="0" Text="GPU sharing" Style="{StaticResource Label}"/>
+              <ComboBox Grid.Column="1" x:Name="ShareBox" ToolTip="Elastic: the expert cache is allocated in pieces (vram_elastic), so a running server can give GPU memory back to other programs and take it again without a restart (NVIDIA, one GPU). Answers stay the same; while memory is given back, the experts it held are computed on the CPU, so decoding is slower."/>
+              <TextBlock Grid.Column="3" Text="Keep free MiB" Style="{StaticResource Label}"/>
+              <TextBox Grid.Column="4" x:Name="GiveBackBox" Text="8192" ToolTip="GPU memory to leave free on the card (it counts every program's use) when you press Give back"/>
+              <Button Grid.Column="5" x:Name="GiveBackBtn" Content="Give back" Margin="6,0,0,0" ToolTip="Shrink the selected running server's expert cache until this much GPU memory is free (POST /v1/vram). Needs a server started with GPU sharing: Elastic."/>
+              <Button Grid.Column="6" x:Name="TakeBackBtn" Content="Take back" Margin="6,0,0,0" ToolTip="Let the selected running server's expert cache grow back to the reserve it started with"/>
+              <TextBlock Grid.Column="7" x:Name="ShareHint" Style="{StaticResource Hint}" VerticalAlignment="Center" Margin="8,0,0,0" TextWrapping="Wrap"/>
+            </Grid>
+            <Grid Margin="0,0,0,6">
+              <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="110"/>
+                <ColumnDefinition Width="200"/>
+                <ColumnDefinition Width="24"/>
+                <ColumnDefinition Width="110"/>
+                <ColumnDefinition Width="90"/>
                 <ColumnDefinition Width="*"/>
               </Grid.ColumnDefinitions>
               <TextBlock Grid.Column="0" Text="MTP drafting" Style="{StaticResource Label}"/>
@@ -271,6 +290,7 @@ if ($StrataRoot) { $settings.StrataRoot = Clean-Path $StrataRoot }
               <Button x:Name="WebBtn" Content="Open web UI"/>
               <Button x:Name="LogBtn" Content="Open engine log"/>
               <Button x:Name="ConfigBtn" Content="Open config"/>
+              <Button x:Name="SaveVariantBtn" Content="Save as config..." ToolTip="Save the selected config with the overrides above (context, VRAM reserve, GPU sharing, MTP...) as a new strata-*.json beside it, to start it again later. The original is not changed."/>
               <Button x:Name="ArchiveModelBtn" Content="Archive..." ToolTip="Move this model into the archive (Models tab): copied and checked first, then removed from the data folder. Install from archive brings it back without downloading."/>
               <Button x:Name="RemoveModelBtn" Content="Remove model..." ToolTip="Delete this model's files and config to free the disk space (Strata decides what is safe to delete; files another model uses stay)"/>
             </WrapPanel>
@@ -942,6 +962,16 @@ function Set-ContextArgs($List, [int64]$Ctx) {
 
 function Get-EffectiveConfig($Row) {
     # The config as is, or a copy with the launch overrides applied.
+    $cfg = Get-OverriddenConfig $Row
+    if (-not $cfg) { return $Row.Path }
+    if (-not (Test-Path -LiteralPath $TempDir)) { New-Item -ItemType Directory -Path $TempDir | Out-Null }
+    $out = Join-Path $TempDir $Row.File
+    $cfg | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $out -Encoding utf8
+    return $out
+}
+
+function Get-OverriddenConfig($Row) {
+    # The config with the launch overrides applied, or $null when none is set.
     $ctx = Get-CtxOverride
     $extra = $ui.ExtraBox.Text.Trim()
     $vram = $ui.VramBox.Text.Trim()
@@ -951,7 +981,9 @@ function Get-EffectiveConfig($Row) {
     $spec = [string]$ui.SpecBox.SelectedItem
     if ($mtp -notmatch '^(on|off)') { $mtp = '' }
     if ($spec -notmatch '^\d+$') { $spec = '' }
-    if (-not $ctx -and -not $extra -and -not $vram -and -not $fit -and -not $mtp -and -not $spec) { return $Row.Path }
+    $share = [string]$ui.ShareBox.SelectedItem
+    if ($share -notmatch '^(elastic|off)') { $share = '' }
+    if (-not $ctx -and -not $extra -and -not $vram -and -not $fit -and -not $mtp -and -not $spec -and -not $share) { return $null }
     $cfg = Get-Content -LiteralPath $Row.Path -Raw | ConvertFrom-Json
     $list = New-Object System.Collections.Generic.List[string]
     foreach ($a in $cfg.args) { $list.Add([string]$a) }
@@ -970,11 +1002,13 @@ function Get-EffectiveConfig($Row) {
     if ($spec) { Set-ArgValue $list '--spec' $spec }
     if ($extra) { foreach ($a in (Split-Args $extra)) { $list.Add($a) } }
     if ($fit) { $cfg | Add-Member -NotePropertyName fit_max_tokens -NotePropertyValue $true -Force }
+    # vram_elastic is the server's own key (it adds --vram-elastic), so the flag stays out of the args
+    if ($share) {
+        Remove-Arg $list '--vram-elastic' -Switch
+        $cfg | Add-Member -NotePropertyName vram_elastic -NotePropertyValue ($share -like 'elastic*') -Force
+    }
     $cfg.args = $list.ToArray()
-    if (-not (Test-Path -LiteralPath $TempDir)) { New-Item -ItemType Directory -Path $TempDir | Out-Null }
-    $out = Join-Path $TempDir $Row.File
-    $cfg | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $out -Encoding utf8
-    return $out
+    return $cfg
 }
 
 function Get-PortListeners([int]$Port) {
@@ -3350,6 +3384,59 @@ function Save-ConfigAs {
     Set-Status "Created $(Split-Path $path -Leaf)."
 }
 
+function Save-LaunchVariant($Row) {
+    # The Launch tab's overrides kept as a config of their own (a shared-GPU profile, a shorter context...).
+    try { $cfg = Get-OverriddenConfig $Row } catch { [System.Windows.MessageBox]::Show($_.Exception.Message, 'Strata') | Out-Null; return }
+    if (-not $cfg) { [System.Windows.MessageBox]::Show('No override is set above, so the new config would be the same as this one. Set the context, VRAM reserve, GPU sharing or MTP first.', 'Strata') | Out-Null; return }
+    Add-Type -AssemblyName Microsoft.VisualBasic
+    $base = [IO.Path]::GetFileNameWithoutExtension($Row.File) -replace '^strata-', ''
+    $suffix = if ($cfg.vram_elastic -eq $true) { 'shared' } else { 'variant' }
+    $name = [Microsoft.VisualBasic.Interaction]::InputBox(
+        "A name for the new config (saved as strata-<name>.json beside the others), with this launch's overrides in it. It keeps this one's port and model_name, so run one of the two at a time.",
+        'Save as config', "$base-$suffix")
+    $name = $name.Trim() -replace '^strata-', '' -replace '\.json$', ''
+    if (-not $name) { return }
+    if ($name -notmatch '^[\w\.\-]+$') { [System.Windows.MessageBox]::Show('Use letters, digits, ., - and _ only.', 'Strata') | Out-Null; return }
+    $path = Join-Path (Split-Path -Parent $Row.Path) "strata-$name.json"
+    if (Test-Path -LiteralPath $path) { [System.Windows.MessageBox]::Show("$(Split-Path $path -Leaf) exists already.", 'Strata') | Out-Null; return }
+    [IO.File]::WriteAllText($path, (Get-ConfigText $cfg), (New-Object Text.UTF8Encoding $false))
+    Read-Configs
+    $new = $script:configs | Where-Object { $_.Path -eq $path } | Select-Object -First 1
+    if ($new) { $ui.ConfigList.SelectedItem = $new }
+    Update-ServicePicker
+    Set-Status "Created $(Split-Path $path -Leaf) from $($Row.File) and the overrides."
+}
+
+function Invoke-VramShare($Row, $ReserveMib) {
+    # POST /v1/vram (Strata #533): the running server's expert cache keeps $ReserveMib of the card free, or
+    # with $null grows back to the reserve it started with. Only an engine started with vram_elastic can.
+    $h = $script:health[$Row.Port]
+    if (-not ($h -and $h.Up)) { $ui.ShareHint.Text = "No server is running on port $($Row.Port)."; return }
+    $body = if ($null -eq $ReserveMib) { '{"reserve_mib": null}' } else { "{`"reserve_mib`": $ReserveMib}" }
+    $ui.ShareHint.Text = 'Asking the server...'
+    $window.Dispatcher.Invoke([action]{}, 'Render')
+    try {
+        $r = Invoke-RestMethod -Method Post "http://127.0.0.1:$($Row.Port)/v1/vram" -ContentType 'application/json' -Body $body -TimeoutSec 30
+    } catch {
+        $msg = $_.ErrorDetails.Message
+        try { $msg = ($msg | ConvertFrom-Json).error.message } catch {}
+        if (-not $msg) { $msg = $_.Exception.Message }
+        $code = $null; try { $code = [int]$_.Exception.Response.StatusCode } catch {}
+        $ui.ShareHint.Text = switch ($code) {
+            409 { 'The server is answering a request: try again when it is done.' }
+            400 { if ($msg -match 'vram-elastic') { 'This server was not started with GPU sharing: Elastic. Start it with that (or a config saved with it) first.' } else { "The engine said no: $msg" } }
+            404 { 'This Strata has no POST /v1/vram: update it (Setup tab).' }
+            default { "No answer: $msg" }
+        }
+        return
+    }
+    if ($r.status -ne 'ok') { $ui.ShareHint.Text = "Model not loaded: $($r.note)."; return }
+    $gib = { param($m) ([double]$m / 1024).ToString('0.0', [Globalization.CultureInfo]::InvariantCulture) }
+    $cache = "expert cache $(& $gib $r.expert_cache_mib) of $(& $gib $r.expert_cache_full_mib) GiB"
+    $missed = if ($null -ne $ReserveMib -and [int]$r.vram_free_mib -lt [int]$ReserveMib) { ' (the cache is at its smallest)' } else { '' }
+    $ui.ShareHint.Text = "$(& $gib $r.vram_free_mib) GiB of GPU memory free, $cache$missed."
+}
+
 # ------------------------------------------------------------------------------------ uncensored variant
 # A control vector that stops Qwen3.8-Flash-Next declining requests, published by another Strata fork
 # (sergqwer/strata-nvfp4, MIT). Neither this launcher nor Strata ships it: it is downloaded from a pinned commit into
@@ -4065,6 +4152,7 @@ $ui.FitChk.IsChecked = [bool]$settings.FitMaxTokens
 # MTP overrides start at the config's own settings every time: a forgotten "off" would quietly slow every run
 $ui.MtpBox.ItemsSource = @('(config)', 'on', 'off (prompt lookup only)'); $ui.MtpBox.SelectedIndex = 0
 $ui.SpecBox.ItemsSource = @('(config)') + @(1..8 | ForEach-Object { [string]$_ }); $ui.SpecBox.SelectedIndex = 0
+$ui.ShareBox.ItemsSource = @('(config)', 'elastic (give memory back on request)', 'off (whole cache at start)'); $ui.ShareBox.SelectedIndex = 0
 $ui.CtxBox.Add_SelectionChanged({ $window.Dispatcher.BeginInvoke([action]{ Update-CtxHint }) | Out-Null })
 $ui.CtxBox.AddHandler([System.Windows.Controls.Primitives.TextBoxBase]::TextChangedEvent, [System.Windows.Controls.TextChangedEventHandler]{ Update-CtxHint })
 $ui.ConfigList.Add_SelectionChanged({
@@ -4175,6 +4263,21 @@ $ui.ConfigBtn.Add_Click({
 $ui.RemoveModelBtn.Add_Click({
     $row = Get-Selected
     if ($row) { Remove-Model $row }
+})
+$ui.SaveVariantBtn.Add_Click({
+    $row = Get-Selected
+    if ($row) { Save-LaunchVariant $row }
+})
+$ui.GiveBackBtn.Add_Click({
+    $row = Get-Selected
+    if (-not $row) { return }
+    $mib = $ui.GiveBackBox.Text.Trim()
+    if ($mib -notmatch '^\d+$') { $ui.ShareHint.Text = 'Keep free: a whole number of MiB, for example 8192.'; return }
+    Invoke-VramShare $row ([int]$mib)
+})
+$ui.TakeBackBtn.Add_Click({
+    $row = Get-Selected
+    if ($row) { Invoke-VramShare $row $null }
 })
 
 $ui.BenchBtn.Add_Click({ Start-BenchQueue })

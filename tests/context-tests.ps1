@@ -61,17 +61,19 @@ Assert-Is ($l -join ' ') '--max-context 524288 --rope-scaling linear --rope-scal
 $l = New-Args @('--rope-scaling', 'yarn', '--rope-scale', '4'); Set-ContextArgs $l 524288
 Assert-Is ($l -join ' ') '--rope-scaling yarn --rope-scale 4 --max-context 524288' 'a larger factor than needed is kept'
 
-Write-Host '--- Get-EffectiveConfig (GUI): MTP drafting and depth overrides'
-Invoke-Expression (Get-FunctionText $gui @('Get-EffectiveConfig'))
+Write-Host '--- Get-EffectiveConfig (GUI): MTP drafting and depth overrides, GPU sharing'
+Invoke-Expression (Get-FunctionText $gui @('Get-EffectiveConfig', 'Get-OverriddenConfig'))
 $TempDir = Join-Path $env:TEMP ('strata-launcher-tests-' + [Guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path (Join-Path $TempDir 'data\mtp\rt') | Out-Null
 Set-Content -LiteralPath (Join-Path $TempDir 'data\mtp\rt\experts.bin') -Value 'x'
-function New-Ui([string]$Mtp = '(config)', [string]$Spec = '(config)') {
+function New-Ui([string]$Mtp = '(config)', [string]$Spec = '(config)', [string]$Share = '(config)', [string]$Vram = '') {
     [pscustomobject]@{ CtxBox = [pscustomobject]@{ Text = '(config)' }; ExtraBox = [pscustomobject]@{ Text = '' }
-        VramBox = [pscustomobject]@{ Text = '' }; FitChk = [pscustomobject]@{ IsChecked = $false }
+        VramBox = [pscustomobject]@{ Text = $Vram }; FitChk = [pscustomobject]@{ IsChecked = $false }
         MtpBox = [pscustomobject]@{ SelectedItem = $Mtp }; SpecBox = [pscustomobject]@{ SelectedItem = $Spec }
+        ShareBox = [pscustomobject]@{ SelectedItem = $Share }
         DataBox = [pscustomobject]@{ Text = (Join-Path $TempDir 'data') } }
 }
+function Get-RunCfg($Row) { Get-Content -LiteralPath (Get-EffectiveConfig $Row) -Raw | ConvertFrom-Json }
 function Get-RunArgs($Row) { (Get-Content -LiteralPath (Get-EffectiveConfig $Row) -Raw | ConvertFrom-Json).args -join ' ' }
 # the configs live elsewhere: the launcher writes its changed copy to $TempDir under the config's name
 New-Item -ItemType Directory -Path (Join-Path $TempDir 'src') | Out-Null
@@ -95,6 +97,20 @@ try {
     $ui = New-Ui 'on'; $ui.DataBox.Text = Join-Path $TempDir 'empty'
     $msg = try { [void](Get-EffectiveConfig $rowWithout); 'no error' } catch { $_.Exception.Message }
     Assert-Is ($msg -like 'MTP on: no draft layer in*') $true 'on without a downloaded draft layer says so'
+    $ui = New-Ui '(config)' '(config)' 'elastic (give memory back on request)'
+    $c = Get-RunCfg $rowWithout
+    Assert-Is $c.vram_elastic $true 'elastic: the server key vram_elastic is set'
+    Assert-Is ($c.args -join ' ') '--native m.gguf --kv int8' 'elastic: the args are left to the server (it adds --vram-elastic)'
+    $ui = New-Ui '(config)' '(config)' 'elastic (give memory back on request)' '8192'
+    $c = Get-RunCfg $rowWithout
+    Assert-Is "$($c.vram_elastic) $($c.args -join ' ')" 'True --native m.gguf --kv int8 --vram-reserve-mib 8192' 'elastic with a reserve of 8192'
+    $ui = New-Ui '(config)' '(config)' 'off (whole cache at start)'
+    $elastic = Join-Path $TempDir 'src\strata-elastic.json'
+    '{"exe":"x","vram_elastic":true,"args":["--native","m.gguf","--vram-elastic"]}' | Set-Content -LiteralPath $elastic -Encoding ascii
+    $c = Get-RunCfg ([pscustomobject]@{ Path = $elastic; File = 'strata-elastic.json' })
+    Assert-Is "$($c.vram_elastic) $($c.args -join ' ')" 'False --native m.gguf' 'off: an elastic config runs with one cache block'
+    $ui = New-Ui
+    Assert-Is (Get-OverriddenConfig $rowWithout) $null 'no override: nothing for Save as config to write'
 } finally { Remove-Item -LiteralPath $TempDir -Recurse -Force -ErrorAction SilentlyContinue }
 
 # ---------------------------------------------------------------- PC tab: RAM, PCIe links, drives

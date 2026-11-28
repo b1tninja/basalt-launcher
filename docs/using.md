@@ -9,7 +9,7 @@ catalog entry's figure. Select one to launch it, or several to benchmark them in
 
 | Tab | |
 | --- | --- |
-| **Launch** | Start and stop the selected model's server (only that one), open the web chat, the engine log (a built-in viewer with live follow) or the config. Per-launch overrides for the context (with the rope scaling longer contexts need), the VRAM reserve, [MTP drafting and its depth](#mtp-speculative-decoding) and more; your config files are never changed. **Remove model...** deletes a model's files and config ([details](setup.md#removing-models)). **Open VS Code** and **Open Continuous CLI** ([coding with Continuous](#coding-with-continuous)) and **Sessions** are here too. |
+| **Launch** | Start and stop the selected model's server (only that one), open the web chat, the engine log (a built-in viewer with live follow) or the config. Per-launch overrides for the context (with the rope scaling longer contexts need), the VRAM reserve, [GPU sharing](#sharing-the-gpu-with-other-programs), [MTP drafting and its depth](#mtp-speculative-decoding) and more; your config files are never changed, and **Save as config...** keeps a set of overrides as a config of its own. **Remove model...** deletes a model's files and config ([details](setup.md#removing-models)). **Open VS Code** and **Open Continuous CLI** ([coding with Continuous](#coding-with-continuous)) and **Sessions** are here too. |
 | **Benchmark** | Runs Strata's `strata_bench.py` against one or several models in turn, starting and stopping their servers, with live output. |
 | **Results** | Every benchmark run as a table (its MTP setting and draft acceptance, decode and prompt speed, time to first token, cache hits); compare two side by side. |
 | **Models** | Strata's model catalog with download size, disk and RAM needs against this PC, colour-coded by fit. **Install with setup...** downloads one; **Remove...** deletes an installed one ([details](setup.md#removing-models)). The **archive** keeps models on another drive without installing them ([below](#the-model-archive)). |
@@ -82,6 +82,33 @@ it also drafts from earlier repeats in the context (prompt lookup), which pays o
 - The **Config** tab has the finer settings, each with what Strata measured: `--spec-min-p`,
   `--suffix-draft`, `--lookup-chain`, `--mtp-max-t`, `--mtp-window`, `--mtp-hnorm`, `--mtp-q4` and
   `--mtp-draft-vocab`.
+
+## Sharing the GPU with other programs
+
+Strata fills the graphics card: its expert cache takes all but the VRAM reserve (`--vram-reserve-mib`, 700 MiB by
+setup, 2 GiB when the picture reader starts on demand). Another program that needs the card, such as an Ollama
+model, then finds no room. Two ways to leave it some:
+
+- **A bigger VRAM reserve** (the Launch tab's **VRAM reserve MiB**) keeps that much free for the whole run, with a
+  smaller expert cache all the time.
+- **GPU sharing: Elastic** (`"vram_elastic": true`, NVIDIA, one GPU) starts with the whole cache, and a running server
+  gives memory back only when asked: **Give back** keeps **Keep free MiB** free on the card, **Take back** grows the
+  cache again. Another program can ask the same with Strata's `POST /v1/vram` (`{"reserve_mib": 8192}`, then
+  `{"reserve_mib": null}`), between requests. Answers stay the same; the experts the cache gave back are computed on
+  the CPU, so decoding is slower until it grows back. A server restart forgets a reserve that was asked for.
+
+Measured on an RTX 5090 (32 GB), Qwen3.8-Flash-Next NVFP4 at 131K context, 300-token replies to new prompts:
+
+| | Free VRAM | Expert cache | Decode |
+| --- | --- | --- | --- |
+| Elastic, whole cache | 2.0 GiB | 8,156 slots, 21.0 GiB | 158-164 tok/s (93-95% hits) |
+| 8 GiB given back (29 ms) | 8.1 GiB | 5,630 slots, 14.5 GiB | 136-143 tok/s (90-92% hits) |
+| The same, with Ollama's `qwen3-embedding:8b` loaded on the GPU beside it | 0.4 GiB | 14.5 GiB | 88-138 tok/s |
+| Taken back (205 ms) | 2.0 GiB | 7,960 slots, 20.5 GiB | as before |
+
+**Save as config...** on the Launch tab saves the selected config with the overrides above (for example GPU sharing
+Elastic) as `strata-<name>-shared.json` beside it, so the shared setup is one entry in the list. It keeps the
+original's port and model name, so run one of the two at a time.
 
 ## Coding with Continuous
 
