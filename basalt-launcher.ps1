@@ -2116,6 +2116,13 @@ $window.Add_Closing({
 $home0 = @($settings.BasaltHome, (Get-BasaltReg 'BasaltHome')) | Where-Object { $_ } | Select-Object -First 1
 if ($BasaltHome) { $home0 = Clean-Path $BasaltHome }
 if (-not $home0) {
+    # An install already on some drive (<drive>:\Basalt with a release in it) beats a suggestion: no value stored yet
+    # (a first launch of this GUI on a PC that already runs Basalt) must not start a second Basalt folder.
+    $home0 = @(Get-CimInstance Win32_LogicalDisk -Filter 'DriveType=3' -ErrorAction SilentlyContinue | Sort-Object DeviceID |
+        ForEach-Object { "$($_.DeviceID)\Basalt" } | Where-Object { Get-Engine $_ }) | Select-Object -First 1
+    if ($home0) { Set-BasaltReg 'BasaltHome' $home0 }
+}
+if (-not $home0) {
     $d = Get-CimInstance Win32_LogicalDisk -Filter 'DriveType=3' -ErrorAction SilentlyContinue | Sort-Object FreeSpace -Descending | Select-Object -First 1
     $home0 = if ($d) { "$($d.DeviceID)\Basalt" } else { "$env:LOCALAPPDATA\Basalt" }
 }
