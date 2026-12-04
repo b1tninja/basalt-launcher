@@ -1,7 +1,4 @@
 # machine-local state
-strata-launcher.settings.json
-strata-service.log
-strata-service.err.log
+basalt-launcher.settings.json
 .claude/
-strata-gui.settings.json
 *.lnk

@@ -1,71 +1,54 @@
-<p align="center">
-  <img src="assets/logo.svg" width="128" height="128" alt="Strata Launcher logo">
-</p>
+<p align="center"><img src="assets/logo.png" alt="Basalt Launcher" width="128"></p>
 
-<h1 align="center">Strata Launcher</h1>
+# Basalt Launcher
 
-<p align="center">
-  Set up, run, benchmark and tune <a href="https://github.com/Niko1221/Strata">Strata</a> on Windows —<br>
-  from a brand-new PC to VS Code coding against your local model.
-</p>
-
-<p align="center">
-  <a href="https://github.com/b1tninja/strata-launcher/releases/latest/download/strata-launcher-setup.cmd"><b>⬇ Download the setup (Windows 10 / 11)</b></a>
-</p>
-
-<p align="center">
-  <img src="assets/screenshot-setup.png" width="820" alt="The Setup tab on a clean Windows install">
-</p>
+A Windows app for [Basalt](https://github.com/jesdga95/basalt), the local inference engine for NVIDIA Blackwell
+graphics cards. It installs Basalt and its models, starts and stops their servers, benchmarks them, and opens VS Code
+with [Continuous](https://github.com/b1tninja/continuous) on a running model. It is a sibling of
+[Strata Launcher](https://github.com/b1tninja/strata-launcher), and both can run on the same PC.
 
 ## Install
 
-1. **[Download `strata-launcher-setup.cmd`](https://github.com/b1tninja/strata-launcher/releases/latest/download/strata-launcher-setup.cmd)** and double-click it.
-   Windows asks once whether to run a file from the internet: choose **Run** (on a SmartScreen
-   page, **More info › Run anyway**).
-2. Strata Launcher opens and asks **where Strata is**. Pick a Strata folder it found, or choose an
-   empty folder and it downloads Strata there.
-3. The **Setup** tab lists what this PC still needs and fetches each piece with one button.
-
-No administrator rights are needed, and nothing is installed before you press a button. Prefer a
-terminal? This one line does the same:
+**[Download basalt-launcher-setup.cmd](https://github.com/b1tninja/basalt-launcher/releases/latest/download/basalt-launcher-setup.cmd)**
+and double-click it, or run this in PowerShell:
 
 ```powershell
-irm https://raw.githubusercontent.com/b1tninja/strata-launcher/main/install.ps1 | iex
+irm https://raw.githubusercontent.com/b1tninja/basalt-launcher/main/install.ps1 | iex
 ```
 
-Run either again to update. Models are removed one at a time in the app
-([Remove model](docs/setup.md#removing-models)), and Strata Launcher itself from **Settings › Apps**
-([Uninstall](docs/setup.md#uninstall)).
+It needs no administrator rights. It goes to `%LOCALAPPDATA%\Programs\basalt-launcher`, with shortcuts in the Start
+menu and on the desktop, and opens on its **Setup** tab on a new PC.
 
-## What you get
+## What it needs
 
-- **Setup on a clean PC.** Strata, Git, Python (through [uv](https://github.com/astral-sh/uv), in
-  seconds), a model, and the Continuous CLI, each with or without winget. Tested on a clean Windows in
-  Windows Sandbox. [Details](docs/setup.md)
-- **Start and stop models** one at a time, with per-launch context, rope scaling and VRAM overrides
-  that never touch your config files.
-- **Benchmarks** of one or several models in turn, and a results table to compare runs.
-- **A model catalog** with each model's disk and RAM needs against this PC, and **Remove model** to
-  get the space back, deleting only what that model alone uses.
-- **A config editor** for Strata's `strata-*.json`, with explanations and a backup on save.
-- **Sessions:** save the conversation the engine holds to disk and resume it later, even after a
-  restart.
-- **A background service** that loads a model on the first request and unloads it when idle.
-- **VS Code, set up right:** **Open VS Code** installs [Continuous](https://github.com/b1tninja/continuous) from
-  the Marketplace and points it at the running model, with its real context, plan and act thinking levels, and Tab
-  autocomplete. **Open Continuous CLI** does the same in a terminal. [Details](docs/using.md#coding-with-continuous)
+- Windows 10 1903 or newer, x64.
+- An NVIDIA Blackwell graphics card (compute capability 12.0: RTX 50 series, RTX PRO Blackwell) with a driver from
+  the R580 branch or newer. Basalt runs on nothing older.
+- Disk space for the models: 14-26 GB for the dense and small models, 70-430 GB for the big mixture-of-experts ones.
 
-[Using Strata Launcher](docs/using.md) · [Troubleshooting](docs/troubleshooting.md) ·
-[Contributing and tests](CONTRIBUTING.md)
+The Setup tab gets the rest: Basalt's Windows release (checked against the SHA-256 GitHub publishes), a Python
+environment for its server and NVIDIA's CUDA 13 runtime (both from uv and pip, nothing system-wide), the models from
+Basalt's own catalog, and the Continuous CLI.
 
-## How it fits with Strata
+## What it does
 
-Strata runs the Qwen3.8-Flash-Next family of models locally on one graphics card plus system RAM,
-and has its own [desktop app and terminal app](https://github.com/Niko1221/Strata/releases/latest).
-Strata Launcher works with a Strata folder (a clone or Strata's zip, driven through its own
-`START-HERE.bat`, `UPDATE.bat` and configs) and adds the tools around it: benchmarking, the config
-editor, sessions, the idle service and Continuous.
+| Tab | |
+| --- | --- |
+| **Launch** | Start and stop the selected model's server (only that one), with per-launch overrides for the context, draft depth and VRAM reserve. Open the web UI, the server log, the config. **Open VS Code** and **Open Continuous CLI** point Continuous at the running model. |
+| **Benchmark** | Runs Basalt's `basalt-bench` on one or several models: the decode tests (conv, struct, prose) and the prompt depths you choose, with a fixed seed. |
+| **Results** | Every run in a table, with the PC it ran on; compare two side by side. |
+| **Setup** | The graphics card and driver, Basalt itself (install, update, repair), the models, the Continuous CLI and the shortcuts. |
+| **PC** | RAM speed, the GPU's PCIe link and the model drive, which set the speed of a model whose experts live in RAM. |
 
-It is a single PowerShell script with a native Windows window, running on the Windows PowerShell
-5.1 that every Windows 10 and 11 has: nothing to build. It is Windows-only; Strata itself also runs
-on Linux and macOS.
+More in [Using Basalt Launcher](docs/using.md), [Setting up a PC](docs/setup.md) and
+[Troubleshooting](docs/troubleshooting.md).
+
+## Measured
+
+An RTX 5090 (600 W), Basalt 0.6.2, Qwen3.8-27B QUASAR-NVFP4 with int8 KV, one `basalt-bench` run from the Benchmark tab:
+conv 237 tok/s, struct 740 tok/s, prose 176 tok/s (32-86% of drafts accepted), and a 16K-token prompt read at
+15,655 tok/s. The model loads in about 13 seconds.
+
+## Not affiliated
+
+Basalt Launcher is not part of Basalt and is not made by its authors. Basalt is MIT-licensed, by jesdga95.

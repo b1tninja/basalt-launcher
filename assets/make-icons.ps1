@@ -1,4 +1,4 @@
-# Draws the logo (the same shapes as logo.svg) into logo.png and strata-launcher.ico, the window and
+# Draws the logo (the same shapes as logo.svg) into logo.png and basalt-launcher.ico, the window and
 # shortcut icon. Run it after changing the design:
 #   powershell -NoProfile -ExecutionPolicy Bypass -File assets\make-icons.ps1
 $ErrorActionPreference = 'Stop'
@@ -23,17 +23,16 @@ function New-Logo([int]$Size) {
     $path.AddArc($w - 2 * $r, $w - 2 * $r, 2 * $r, 2 * $r, 0, 90); $path.AddArc(0, $w - 2 * $r, 2 * $r, 2 * $r, 90, 90); $path.CloseFigure()
     $g.FillPath((& $grad '#101828' '#1d2939' @(0, 0, 256, 256)), $path)
 
-    $layers = @(
-        @{ Y = 150; Edge = '#5b21b6'; A = '#818cf8'; B = '#7c3aed' }
-        @{ Y = 112; Edge = '#1d4ed8'; A = '#38bdf8'; B = '#3b82f6' }
-        @{ Y = 74; Edge = '#0e7490'; A = '#5eead4'; B = '#22d3ee' }
-    )
-    foreach ($l in $layers) {
-        $y = $l.Y
-        $g.FillPolygon((& $solid $l.Edge), (& $poly @(128, $y, 212, ($y + 36), 212, ($y + 48), 128, ($y + 84), 44, ($y + 48), 44, ($y + 36))))
-        $g.FillPolygon((& $grad $l.A $l.B @(44, $y, 212, ($y + 72))), (& $poly @(128, $y, 212, ($y + 36), 128, ($y + 72), 44, ($y + 36))))
+    # three basalt columns (left edge X, top Y): a darker left face, a lighter right face, a hexagonal ember top
+    $columns = @(@{ X = 44; Y = 112 }, @{ X = 106; Y = 72 }, @{ X = 168; Y = 96 })
+    foreach ($c in $columns) {
+        $x = $c.X; $y = $c.Y; $m = $x + 22; $r = $x + 44
+        $bottom = if ($x -eq 106) { 222 } else { 214 }
+        $g.FillPolygon((& $solid '#1d2939'), (& $poly @($x, $y, $m, $y, $m, $bottom, $x, ($bottom - 8))))
+        $g.FillPolygon((& $grad '#667085' '#344054' @($m, $y, $m, $bottom)), (& $poly @($m, $y, $r, $y, $r, ($bottom - 8), $m, $bottom)))
+        $g.FillPolygon((& $grad '#fdba74' '#f97316' @($x, ($y - 8), $r, ($y + 8))), (& $poly @($x, $y, ($x + 11), ($y - 8), ($x + 33), ($y - 8), $r, $y, ($x + 33), ($y + 8), ($x + 11), ($y + 8))))
     }
-    $g.FillPolygon([System.Drawing.Brushes]::White, (& $poly @(113, 94, 151, 110, 113, 126)))
+    $g.FillPolygon([System.Drawing.Brushes]::White, (& $poly @(118, 118, 146, 132, 118, 146)))
     $g.Dispose()
     return $bmp
 }
@@ -62,6 +61,6 @@ for ($i = 0; $i -lt $sizes.Count; $i++) {
     $offset += $len
 }
 foreach ($img in $images) { $w.Write($img) }
-[IO.File]::WriteAllBytes((Join-Path $PSScriptRoot 'strata-launcher.ico'), $ms.ToArray())
+[IO.File]::WriteAllBytes((Join-Path $PSScriptRoot 'basalt-launcher.ico'), $ms.ToArray())
 $big.Dispose()
-Write-Host "Wrote logo.png and strata-launcher.ico ($($sizes -join ', ') px) in $PSScriptRoot"
+Write-Host "Wrote logo.png and basalt-launcher.ico ($($sizes -join ', ') px) in $PSScriptRoot"

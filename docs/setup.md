@@ -1,67 +1,47 @@
 # Setting up a PC
 
-The **Setup** tab checks the PC and fetches what is missing. Nothing is installed until you press
-a step's button, each one says what it will do first, and long steps run in a window of their own
-while the list re-checks itself. No step needs administrator rights, `gh` or a Hugging Face
-command-line tool.
+The **Setup** tab lists every step with a mark: a tick when it is done, a dot when it is next, a cross when something
+stops Basalt. Nothing is installed until you press a step's button, which says first what it will do; long steps run in
+their own window, which stays open with the result, and the tab checks again by itself when they end.
 
-| Step | What it does |
-| --- | --- |
-| **winget** | The easiest way to get Git and Node.js. A new Windows account gets it a few minutes after its first sign-in; Windows without the Store (Windows Sandbox, LTSC) has none. **Set up winget** registers Windows' own App Installer, or installs it the way Microsoft documents for those. Every step below also works without it. |
-| **Graphics card, memory, CPU, disk** | Checked against what Strata needs: an NVIDIA RTX 20 series or newer (driver 580+) or a supported Radeon, 32 GB of RAM, 60-190 GB of disk. Drivers are linked, never installed for you. |
-| **Git** | What lets Strata update itself. Git for Windows through winget, or MinGit, the portable Git, for your account only. |
-| **Strata** | A `git clone` of Strata, or its zip without Git. A clone shows how far it is behind GitHub, and **Update** runs Strata's own `UPDATE.bat`. A zip copy can be **made updatable** once Git is there. |
-| **Python and a PC check** | Python through [uv](https://github.com/astral-sh/uv): one small program that downloads a standalone copy of the Python version Strata pins and creates Strata's `.venv` with it, in seconds and without an installer. Then Strata's own `START-HERE.bat --check` installs its packages and reports what this PC can run. |
-| **A model** | Pick one from the **Models** tab, with what each needs and whether it fits this PC, or let Strata choose the recommended size for your RAM. Strata downloads it from Hugging Face itself (58-190 GB, resumable). |
-| **Continuous CLI** | For **Open Continuous CLI** (optional): Node.js through winget or its portable zip if it is missing, then `npm install -g` of the CLI package on the newest [Continuous release](https://github.com/b1tninja/continuous/releases). It shows the installed version against the newest release; **Update** installs the newest. The VS Code extension needs no step: **Open VS Code** installs it from the Marketplace. |
-| **Shortcuts** | Desktop and Start menu. |
+## The steps
 
-On first start, Strata Launcher lists the Strata folders it finds on the PC. Choose an empty or new
-folder instead and it offers to download Strata there.
+1. **Graphics card and driver.** Basalt runs only on NVIDIA Blackwell cards (compute capability 12.0 or 12.1) with a
+   driver from the R580 branch or newer. **Get the driver** opens NVIDIA's download page.
+2. **Memory, CPU and disk.** The RAM, the CPU (Basalt needs AVX2) and the free space on the Basalt folder's drive.
+3. **Basalt.** **Install Basalt** downloads the newest Windows release from
+   [github.com/jesdga95/basalt](https://github.com/jesdga95/basalt/releases) into the Basalt folder, checks it against
+   the SHA-256 GitHub publishes for it, and sets up its Python environment: uv (astral.sh) gets a 64-bit Python 3.12
+   into the release's `.venv`, with Basalt's `requirements.txt` and NVIDIA's CUDA 13 runtime from pip
+   (`nvidia-cuda-runtime`, `nvidia-cublas`). Nothing goes system-wide. **Update Basalt** installs a newer release beside
+   the old one; **Repair** sets up the Python environment again.
+4. **A model.** **Choose a model...** lists the models in Basalt's own catalog with their `.basalt` files on Hugging
+   Face and their sizes. The one you pick downloads into the model files folder (resumable: run the step again after an
+   interruption), is checked against the SHA-256 Hugging Face lists for it, and gets a config, `basalt-<name>.json`,
+   in the Basalt folder.
+5. **Continuous CLI (optional).** Continuous in a terminal, from the newest release of
+   [b1tninja/continuous](https://github.com/b1tninja/continuous); it needs Node.js 22, which the step installs too.
+6. **Shortcut.** Basalt Launcher on the desktop and in the Start menu.
 
 ## What goes where
 
-| What | Where |
+| | |
 | --- | --- |
-| Strata Launcher | `%LOCALAPPDATA%\Programs\strata-launcher` (or the clone you run it from) |
-| Its folders (Strata, models, itself) | `HKCU\Software\StrataLauncher` |
-| Window settings | `strata-launcher.settings.json` next to the script |
-| Setup windows' logs, changed configs for a launch | `%TEMP%\strata-launcher` |
-| uv | `%LOCALAPPDATA%\Programs\uv` (its Python under `%APPDATA%\uv\python`) |
-| MinGit (without winget) | `%LOCALAPPDATA%\Programs\MinGit`, on your PATH |
-| Node.js (without winget) | `%LOCALAPPDATA%\Programs\nodejs`, on your PATH; the Continuous CLI under `%APPDATA%\npm` |
-| Strata, its `.venv`, configs | the Strata folder you chose |
-| Models | the model folder you chose (`Strata-data` by default) |
+| `<Basalt folder>\basalt-v<version>-windows-x64` | A Basalt release and its `.venv`. A new release goes beside the old one. |
+| `<Basalt folder>\basalt-*.json` | The model configs, in Basalt's own format (`version: 2`), one model each. |
+| `<Basalt folder>\logs` | Each server's console output (**Open server log**). |
+| `<Basalt folder>\bench\results` | Each benchmark run: `basalt-bench`'s JSON, and the PC it ran on. |
+| Model files folder | The `.basalt` files; `models` in the Basalt folder unless the Setup tab says otherwise. |
+| `%LOCALAPPDATA%\Programs\basalt-launcher` | Basalt Launcher itself. |
 
-A copy of this tool from before its rename (`strata-gui`) carries its settings, registry values and
-shortcuts over on first start.
+A new config's port is the first free one from 8087, so it does not collide with Strata Launcher's servers (8080 up),
+and its context starts at 131,072 tokens with int8 KV. Edit the file (**Open config**) to change them for good, or use
+the Launch tab's overrides for one launch.
 
-## Updating
+## Removing
 
-Run the setup file or the one-line install again. Strata itself updates from the **Setup** tab
-(**Update**), through Strata's own `UPDATE.bat`.
-
-## Removing models
-
-Models are what take the space (58-190 GB each). In the **Models** tab, select an installed model
-(**Installed: yes**) and press **Remove...**; or select it in the list at the top and press **Launch
-› Remove model...**. Strata itself works out what belongs to that model alone: all parts of its
-files, their download marks and partial downloads, its config, `.bak`, log and `run-*.bat`. Files
-another installed model still uses stay, and so do files of your own outside Strata's folders. The
-confirmation lists what is deleted and kept, and how much it frees. A running model, or the
-**Service** tab's model, has to be stopped or removed from the service first. Session files are
-kept. This needs a Strata from late October 2026 or newer: update an older one in the Setup tab
-first.
-
-## Uninstall
-
-**Settings › Apps › Installed apps › Strata Launcher › Uninstall**, or in PowerShell:
-
-```powershell
-& ([scriptblock]::Create((irm https://raw.githubusercontent.com/b1tninja/strata-launcher/main/install.ps1))) -Uninstall
-```
-
-That closes Strata Launcher and removes its folder in `%LOCALAPPDATA%\Programs`, its shortcuts, its
-registry key and the **Service** tab's background task. Strata, the models and the tools from the
-Setup tab stay: remove models in the app first if you want the space back, and the rest from the
-table above (Git and Node.js from winget through **Settings › Apps**, Strata by deleting its folder).
+- **A model:** select it and press **Remove model...**. Its config goes, and its `.basalt` file too unless another
+  config uses it.
+- **Basalt Launcher:** Settings > Apps > Basalt Launcher > Uninstall, or
+  `& ([scriptblock]::Create((irm https://raw.githubusercontent.com/b1tninja/basalt-launcher/main/install.ps1))) -Uninstall`.
+  Basalt, the models and the tools the Setup tab installed stay; delete the Basalt folder yourself to remove them.
