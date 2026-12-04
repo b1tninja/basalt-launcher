@@ -62,6 +62,7 @@ $defaults = [ordered]@{
     UnloadOllama  = $true
     Runs          = '1'
     Depths        = '16384'
+    BenchKv       = '(config)'
     StopAfter     = $true
     LastConfig    = ''
 }
@@ -236,7 +237,9 @@ if ($BasaltHome) { $settings.BasaltHome = Clean-Path $BasaltHome }
                 <TextBlock Text="Repetitions" Style="{StaticResource Label}"/>
                 <ComboBox x:Name="RunsBox" Width="60" Margin="0,0,20,0" ToolTip="-r: the whole set this many times; with more than one the first is the cold one, and the table shows mean and spread."/>
                 <TextBlock Text="Prompt depths" Style="{StaticResource Label}"/>
-                <ComboBox x:Name="DepthsBox" Width="160" Margin="0,0,20,0" ToolTip="-p: prompt lengths whose reading speed is measured, in tokens."/>
+                <ComboBox x:Name="DepthsBox" Width="260" Margin="0,0,20,0" ToolTip="-p: prompt lengths whose reading speed is measured, in tokens. Long depths need the KV cache for them: Qwen4-35B-A3B reads up to 1,048,576, the 27B up to 262,144."/>
+                <TextBlock Text="KV cache" Style="{StaticResource Label}"/>
+                <ComboBox x:Name="BenchKvBox" Width="90" Margin="0,0,20,0" ToolTip="--kv for this benchmark only: the config's, or one of the formats a model takes (fp16 and int8 for Qwen4-35B-A3B; the 27B also takes nvfp4). A format the model refuses stops that run with the engine's message."/>
                 <CheckBox x:Name="StopAfterChk" Content="Stop a server this started when done"/>
               </WrapPanel>
               <WrapPanel Margin="0,0,0,8">
@@ -757,6 +760,24 @@ function Start-VsCode($Row) {
     Set-Status ("Opened VS Code in $folder with Continuous $have; {0} points at $($Row.Model) ({1:n0} tokens)." -f $cfg, $raw)
 }
 
+function Show-YesNoCancel([string]$Text) { return [string][System.Windows.MessageBox]::Show($Text, 'Basalt', 'YesNoCancel') }
+
+function Offer-ContinuousCliUpdate {
+    # An old Continuous CLI can quit a few seconds after it starts (2.4.4 did, before 2.38), so when the newest release is
+    # newer than the installed CLI, offer the update before opening it. -> $true when an update was started (nothing opens
+    # now: the setup console installs it, and Open Continuous CLI works again after), $false to go on and open the CLI.
+    $cli = Get-ContinuousCli
+    $have = if ($cli) { Get-ContinuousCliVersion $cli }
+    $rel = Get-ContinuousRelease
+    if (-not ($have -and $rel.Version -and (Compare-Version $have $rel.Version) -lt 0)) { return $false }
+    $q = "The Continuous CLI $have is installed and $($rel.Version) is out. Older versions can close right after they start.`n`nUpdate it now? (No opens $have anyway.)"
+    switch (Show-YesNoCancel $q) {
+        'Yes' { return (Install-ContinuousCli -Update) }
+        'Cancel' { return $true }
+        default { return $false }
+    }
+}
+
 function Open-VsCode([switch]$Cli) {
     # Open VS Code, or with -Cli Open Continuous CLI: start the server if needed, then open it once the model has loaded.
     $row = Get-Selected
@@ -764,6 +785,7 @@ function Open-VsCode([switch]$Cli) {
     $folder = Clean-Path $ui.FolderBox.Text
     if (-not (Test-Path -LiteralPath $folder -PathType Container)) { [System.Windows.MessageBox]::Show('Choose a project folder.', 'Basalt') | Out-Null; return }
     if ($Cli -and -not (Get-ContinuousCli)) { Set-Status 'The Continuous CLI is not installed: the Setup tab''s Continuous CLI step installs it.'; return }
+    if ($Cli -and (Offer-ContinuousCliUpdate)) { return }
     if (Test-RowReady $row) { if ($Cli) { Start-ContinuousCli $row } else { Start-VsCode $row }; return }
     if (-not (Start-Server $row)) { return }
     $script:openPending = @{ Row = $row; T0 = Get-Date; Target = $(if ($Cli) { 'cli' } else { 'vscode' }) }
@@ -1132,8 +1154,36 @@ function Set-BasaltReg([string]$Name, [string]$Value) {
     Set-ItemProperty -Path $RegKey -Name $Name -Value $Value
 }
 
-function Get-Engine([string]$Root = (Get-Root)) {
+function Get-MainEngine([string]$Root, $Release, [string]$ModelFile) {
+    # A model that no release runs yet (Qwen4) needs a source build of Basalt's main branch, kept in a
+    # basalt-main-* folder of the Basalt folder, with the newest release's .venv for its Python server and
+    # the CUDA Toolkit's runtime (the build links against it) -> an engine like Get-Engine's, or $null.
+    if (-not $Release -or $ModelFile -notmatch 'Qwen4') { return $null }
+    $d = Get-ChildItem -LiteralPath $Root -Directory -Filter 'basalt-main*' -ErrorAction SilentlyContinue |
+        Where-Object { Test-Path -LiteralPath (Join-Path $_.FullName 'bin\basalt.exe') } |
+        Sort-Object LastWriteTime -Descending | Select-Object -First 1
+    if (-not $d) { return $null }
+    $tk = Get-ChildItem 'C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA' -Directory -Filter 'v13*' -ErrorAction SilentlyContinue |
+        Sort-Object Name -Descending | ForEach-Object { Join-Path $_.FullName 'bin\x64' } |
+        Where-Object { Test-Path -LiteralPath (Join-Path $_ 'cudart64_13.dll') } | Select-Object -First 1
+    if (-not $tk) { return $null }
+    [pscustomobject]@{
+        Dir = $d.FullName; Version = 'main'
+        Exe = Join-Path $d.FullName 'bin\basalt.exe'; Bench = Join-Path $d.FullName 'bin\basalt-bench.exe'
+        Python = $Release.Python; Cuda = $tk
+        PathExtra = Split-Path -Parent $Release.Python   # the release's .venv, so basalt.exe finds its Python server
+    }
+}
+
+function Get-Engine([string]$Root = (Get-Root), [string]$ModelFile = '') {
     # The newest installed release in the Basalt folder -> @{ Dir; Version; Exe; Bench; Python; Cuda }, or $null.
+    # With the model file of a Qwen4 config: the main-branch build in a basalt-main-* folder, when there is one.
+    $e = Get-ReleaseEngine $Root
+    if ($ModelFile) { $m = Get-MainEngine $Root $e $ModelFile; if ($m) { return $m } }
+    return $e
+}
+
+function Get-ReleaseEngine([string]$Root) {
     if (-not $Root -or -not (Test-Path -LiteralPath $Root)) { return $null }
     $dirs = @(Get-ChildItem -LiteralPath $Root -Directory -Filter 'basalt-v*-windows-x64' -ErrorAction SilentlyContinue |
         Where-Object { $_.Name -match '^basalt-v(\d+(\.\d+)+)-windows-x64$' -and (Test-Path -LiteralPath (Join-Path $_.FullName 'bin\basalt.exe')) } |
@@ -1151,6 +1201,14 @@ function Get-Engine([string]$Root = (Get-Root)) {
 function Test-EngineReady($Engine) {
     # basalt.exe runs its Python server from the .venv beside it, and needs the CUDA 13 runtime from it on PATH.
     return ($Engine -and (Test-Path -LiteralPath $Engine.Python) -and (Test-Path -LiteralPath (Join-Path $Engine.Cuda 'cudart64_13.dll')))
+}
+
+function Find-BasaltHome([string[]]$Candidates = @(Get-CimInstance Win32_LogicalDisk -Filter 'DriveType=3' -ErrorAction SilentlyContinue |
+        Sort-Object DeviceID | ForEach-Object { "$($_.DeviceID)\Basalt" })) {
+    # An install already on some drive (<drive>:\Basalt with a release in it) beats a suggestion: no value stored yet
+    # (a first launch of this GUI on a PC that already runs Basalt) must not start a second Basalt folder.
+    # -> the first candidate folder that holds a release, or $null.
+    return @($Candidates | Where-Object { Get-Engine $_ }) | Select-Object -First 1
 }
 
 function Get-ModelFolder {
@@ -1276,14 +1334,23 @@ function Get-RowContext($Row) {
     return 8192   # Basalt's default
 }
 
+function Get-KvKiB([string]$ModelFile, [string]$Kv) {
+    # KiB of KV cache per position for a model file name and a kv format, or $null when the figure is not known.
+    if ($ModelFile -match '27B') { return @{ 'fp16' = 64; 'int8' = 33; 'nvfp4' = 18 }[$Kv] }
+    if ($ModelFile -match 'Qwen4') { return @{ 'fp16' = 20; 'int8' = 10.3 }[$Kv] }
+    return $null
+}
+
 function Update-CtxHint {
     $row = @(Get-SelectedConfigs) | Select-Object -First 1
     if (-not $row) { $ui.CtxHint.Text = ''; return }
     $ctx = 0
     try { $ctx = Get-CtxOverride } catch { $ui.CtxHint.Text = $_.Exception.Message; return }
     if (-not $ctx) { $ctx = Get-RowContext $row }
-    # KV per position from Basalt's model guides (Qwen3.8-27B: fp16 64 KiB, int8 33 KiB, nvfp4 18 KiB)
-    $kib = if ($row.Quant -match '27B') { @{ 'fp16' = 64; 'int8' = 33; 'nvfp4' = 18 }[[string]$row.Kv] }
+    # KV per position from Basalt's model guides (Qwen3.8-27B: fp16 64 KiB, int8 33 KiB, nvfp4 18 KiB). Qwen4-35B-A3B keeps
+    # KV in 10 attention layers (2 KV heads of 256): int8 10.3 KiB per its sibling's guide, fp16 20 KiB computed from that
+    # shape; its guide gives no figure, and it has no nvfp4 KV yet.
+    $kib = Get-KvKiB $row.Quant $row.Kv
     $hint = if ($kib) { 'KV cache ~{0:n1} GiB of VRAM at {1:n0} tokens ({2} KiB per position with kv {3}).' -f ($ctx * $kib / 1MB), $ctx, $kib, $row.Kv }
         else { "Context $('{0:n0}' -f $ctx) tokens." }
     if (-not (Test-Path -LiteralPath $row.ModelFile)) { $hint += "  The model file is missing: $($row.ModelFile)" }
@@ -1330,7 +1397,7 @@ function Stop-Row($Row) {
 
 function Start-Server($Row, [switch]$Quiet) {
     # -> $true when the server is starting or already up for this config.
-    $engine = Get-Engine
+    $engine = Get-Engine -ModelFile $Row.ModelFile
     if (-not (Test-EngineReady $engine)) {
         [System.Windows.MessageBox]::Show('Basalt is not installed in this folder yet, or its Python environment is missing: the Setup tab installs it.', 'Basalt') | Out-Null
         return $false
@@ -1357,7 +1424,7 @@ function Start-Server($Row, [switch]$Quiet) {
     $title = ('Basalt ' + $Row.Model) -replace '[^\w\-\. ]', ''
     # The server's console output goes to the log (the Open server log viewer follows it); when it ends with an
     # error the window shows the log's end and waits, so the reason stays on screen.
-    $line = "title $title & set `"PATH=$($engine.Cuda);%PATH%`" & $(QPath $engine.Exe) serve --config $(QPath $cfgPath) > $(QPath $Row.Log) 2>&1" +
+    $line = "title $title & set `"PATH=$($engine.Cuda);$(if ($engine.PathExtra) { $engine.PathExtra + ';' })%PATH%`" & $(QPath $engine.Exe) serve --config $(QPath $cfgPath) > $(QPath $Row.Log) 2>&1" +
         " & if errorlevel 1 (powershell -NoProfile -Command `"Get-Content -LiteralPath '$($Row.Log -replace "'", "''")' -Tail 30`" & pause)"
     $style = if ($ui.MinChk.IsChecked) { 'Minimized' } else { 'Normal' }
     $proc = Start-Process -FilePath "$env:SystemRoot\System32\cmd.exe" -ArgumentList "/s /c `"$line`"" `
@@ -1518,9 +1585,17 @@ function Invoke-BenchStep {
     }
 }
 
+function Get-BenchKv($Row) {
+    # The kv format for a benchmark: the Benchmark tab's choice, else the config's.
+    $k = [string]$ui.BenchKvBox.SelectedItem
+    if ($k -and $k -notmatch '^\(') { return $k }
+    return [string](Get-CfgValue $Row.Cfg 'kv')
+}
+
 function Start-BenchProcess($Row) {
     $job = $script:job
-    $engine = $job.Engine
+    $engine = Get-Engine -ModelFile $Row.ModelFile
+    if (-not (Test-EngineReady $engine)) { $engine = $job.Engine }
     $stamp = Get-Date -Format 'yyyy-MM-dd-HHmmss'
     $dir = Join-Path (Get-Root) "bench\results\$stamp-$(($Row.Model -replace '[^\w\.\-]', '-'))"
     New-Item -ItemType Directory -Force -Path $dir | Out-Null
@@ -1532,7 +1607,7 @@ function Start-BenchProcess($Row) {
     if ($depths -match '^\d') { $bargs += " -p $depths" }
     # the engine settings that change the speed, from the config and the launch overrides
     $eng = @()
-    $kv = Get-CfgValue $Row.Cfg 'kv'
+    $kv = Get-BenchKv $Row
     if ($kv) { $eng += "--kv $kv" }
     $spec = if ([string]$ui.SpecBox.SelectedItem -match '^\d+') { $Matches[0] } else { Get-CfgValue $Row.Cfg 'spec' }
     if ($null -ne $spec -and "$spec" -ne '') { $eng += "--spec $spec" }
@@ -1546,7 +1621,7 @@ function Start-BenchProcess($Row) {
     $job.T0 = Get-Date
     $job['out.File'] = Join-Path $TempDir "bench-$PID.none.txt"; $job['out.Pos'] = 0L; $job['out.Dec'] = [Text.Encoding]::UTF8.GetDecoder()
     $job['err.File'] = $err; $job['err.Pos'] = 0L; $job['err.Dec'] = [Text.Encoding]::UTF8.GetDecoder()
-    if (($env:PATH -split ';') -notcontains $engine.Cuda) { $env:PATH = "$($engine.Cuda);$env:PATH" }
+    foreach ($p in @($engine.PathExtra, $engine.Cuda)) { if ($p -and ($env:PATH -split ';') -notcontains $p) { $env:PATH = "$p;$env:PATH" } }
     $job.Proc = Start-Process -FilePath $engine.Bench -ArgumentList $bargs -WorkingDirectory $engine.Dir -WindowStyle Hidden `
         -RedirectStandardOutput $out -RedirectStandardError $err -PassThru
     $null = $job.Proc.Handle   # read while it runs, or ExitCode stays empty once it has ended
@@ -1760,9 +1835,28 @@ function Get-EngineSetupBody([string]$Dir) {
     ) -join "`r`n")
 }
 
+$WingetInstall = 'winget install --exact --source winget --accept-package-agreements --accept-source-agreements --id'   # script text, run as written
+
+function Install-ContinuousCli([string]$Winget = $WingetInstall, [switch]$Update) {
+    # Install (or update) the Continuous CLI from the newest release's npm package, in a setup console.
+    $n = Get-NodeSetup $Winget
+    $what = if ($Update) { 'Update' } else { 'Install' }
+    if (-not (Confirm-Setup "$what $($n.How)the Continuous CLI for your account? It is the npm package on the newest release of github.com/$ContinuousRepo (continuous-cli-<version>.tgz), installed with npm install -g.")) { return $false }
+    $body = $n.Body + (@(
+        "`$rel = Invoke-RestMethod -UseBasicParsing https://api.github.com/repos/$ContinuousRepo/releases/latest"
+        '$asset = @($rel.assets | Where-Object { $_.name -match ''^continuous-cli-.+\.tgz$'' }) | Select-Object -First 1'
+        'if (-not $asset) { throw "$($rel.tag_name) has no continuous-cli-*.tgz" }'
+        'Write-Host "> npm install -g $($asset.browser_download_url)"'
+        '& npm install -g $asset.browser_download_url | Out-Host'
+        'continuous --version'
+    ) -join "`r`n")
+    Start-SetupConsole 'continuous' "$($what.TrimEnd('e'))ing the Continuous CLI" $body
+    return $true
+}
+
 function Invoke-SetupAction([string]$Key, [string]$Label) {
     $root = Get-Root
-    $winget = 'winget install --exact --source winget --accept-package-agreements --accept-source-agreements --id'   # script text, run as written
+    $winget = $WingetInstall
     switch ("$Key|$Label") {
         'gpu|Get the driver' { Start-Process 'https://www.nvidia.com/en-us/drivers/' }
         { $_ -in 'basalt|Install Basalt', 'basalt|Update Basalt' } {
@@ -1788,19 +1882,7 @@ function Invoke-SetupAction([string]$Key, [string]$Label) {
             Start-SetupConsole 'basalt' "Repairing Basalt $($engine.Version)" (Get-EngineSetupBody $engine.Dir)
         }
         'model|Choose a model...' { Show-ModelPicker }
-        { $_ -in 'continuous|Install Continuous CLI', 'continuous|Update Continuous CLI' } {
-            $n = Get-NodeSetup $winget
-            if (-not (Confirm-Setup "Install $($n.How)the Continuous CLI for your account? It is the npm package on the newest release of github.com/$ContinuousRepo (continuous-cli-<version>.tgz), installed with npm install -g.")) { return }
-            $body = $n.Body + (@(
-                "`$rel = Invoke-RestMethod -UseBasicParsing https://api.github.com/repos/$ContinuousRepo/releases/latest"
-                '$asset = @($rel.assets | Where-Object { $_.name -match ''^continuous-cli-.+\.tgz$'' }) | Select-Object -First 1'
-                'if (-not $asset) { throw "$($rel.tag_name) has no continuous-cli-*.tgz" }'
-                'Write-Host "> npm install -g $($asset.browser_download_url)"'
-                '& npm install -g $asset.browser_download_url | Out-Host'
-                'continuous --version'
-            ) -join "`r`n")
-            Start-SetupConsole 'continuous' 'Installing the Continuous CLI' $body
-        }
+        { $_ -in 'continuous|Install Continuous CLI', 'continuous|Update Continuous CLI' } { Install-ContinuousCli $winget }
         'shortcut|Create shortcuts' {
             $ws = New-Object -ComObject WScript.Shell
             foreach ($path in (Get-ShortcutPaths)) {
@@ -1953,7 +2035,7 @@ $ui.MinChk.IsChecked = [bool]$settings.Minimized
 $ui.OllamaChk.IsChecked = [bool]$settings.UnloadOllama
 $ui.StopAfterChk.IsChecked = [bool]$settings.StopAfter
 $ui.ModelBox.Text = [string]$settings.ModelFolder
-foreach ($v in @('(config)', '8192', '32768', '65536', '131072', '196608', '262144')) { [void]$ui.CtxBox.Items.Add($v) }
+foreach ($v in @('(config)', '8192', '32768', '65536', '131072', '196608', '262144', '524288', '1048576')) { [void]$ui.CtxBox.Items.Add($v) }
 $ui.CtxBox.Text = $(if ($settings.Context) { $settings.Context } else { '(config)' })
 $ui.SpecBox.ItemsSource = @('(config)', '0 (off)') + @(2, 4, 8, 12, 16 | ForEach-Object { [string]$_ }); $ui.SpecBox.SelectedIndex = 0
 foreach ($v in @('(default)') + $ThinkingLevels) { [void]$ui.ThinkingBox.Items.Add($v) }
@@ -1962,7 +2044,9 @@ foreach ($v in @('(default)') + $ThinkingLevels) { [void]$ui.PlanThinkingBox.Ite
 $ui.PlanThinkingBox.SelectedItem = $(if ($ThinkingLevels -contains $settings.PlanThinking) { $settings.PlanThinking } else { '(default)' })
 foreach ($v in 1..5) { [void]$ui.RunsBox.Items.Add([string]$v) }
 $ui.RunsBox.SelectedItem = $(if ([string]$settings.Runs -match '^[1-5]$') { [string]$settings.Runs } else { '1' })
-$ui.DepthsBox.ItemsSource = @('16384', '16384,65536', '16384,32768,65536,131072', '(none: decode only)')
+$ui.DepthsBox.ItemsSource = @('16384', '16384,65536', '16384,32768,65536,131072', '16384,65536,262144', '16384,65536,262144,1048576', '(none: decode only)')
+$ui.BenchKvBox.ItemsSource = @('(config)', 'fp16', 'int8', 'nvfp4')
+$ui.BenchKvBox.SelectedItem = $(if (@($ui.BenchKvBox.ItemsSource) -contains $settings.BenchKv) { $settings.BenchKv } else { '(config)' })
 $ui.DepthsBox.SelectedItem = $(if (@($ui.DepthsBox.ItemsSource) -contains $settings.Depths) { $settings.Depths } else { '16384' })
 
 $ui.RootBrowse.Add_Click({
@@ -2073,6 +2157,7 @@ $window.Add_Closing({
         UnloadOllama  = [bool]$ui.OllamaChk.IsChecked
         Runs          = [string]$ui.RunsBox.SelectedItem
         Depths        = [string]$ui.DepthsBox.SelectedItem
+        BenchKv       = [string]$ui.BenchKvBox.SelectedItem
         StopAfter     = [bool]$ui.StopAfterChk.IsChecked
         LastConfig    = $(if ($sel.Count -gt 0) { $sel[0].Path } else { '' })
     }
@@ -2083,6 +2168,10 @@ $window.Add_Closing({
 # suggestion on the fixed drive with the most free space.
 $home0 = @($settings.BasaltHome, (Get-BasaltReg 'BasaltHome')) | Where-Object { $_ } | Select-Object -First 1
 if ($BasaltHome) { $home0 = Clean-Path $BasaltHome }
+if (-not $home0) {
+    $home0 = Find-BasaltHome
+    if ($home0) { Set-BasaltReg 'BasaltHome' $home0 }
+}
 if (-not $home0) {
     $d = Get-CimInstance Win32_LogicalDisk -Filter 'DriveType=3' -ErrorAction SilentlyContinue | Sort-Object FreeSpace -Descending | Select-Object -First 1
     $home0 = if ($d) { "$($d.DeviceID)\Basalt" } else { "$env:LOCALAPPDATA\Basalt" }
