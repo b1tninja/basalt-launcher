@@ -1132,8 +1132,36 @@ function Set-BasaltReg([string]$Name, [string]$Value) {
     Set-ItemProperty -Path $RegKey -Name $Name -Value $Value
 }
 
-function Get-Engine([string]$Root = (Get-Root)) {
+function Get-MainEngine([string]$Root, $Release, [string]$ModelFile) {
+    # A model that no release runs yet (Qwen4) needs a source build of Basalt's main branch, kept in a
+    # basalt-main-* folder of the Basalt folder, with the newest release's .venv for its Python server and
+    # the CUDA Toolkit's runtime (the build links against it) -> an engine like Get-Engine's, or $null.
+    if (-not $Release -or $ModelFile -notmatch 'Qwen4') { return $null }
+    $d = Get-ChildItem -LiteralPath $Root -Directory -Filter 'basalt-main*' -ErrorAction SilentlyContinue |
+        Where-Object { Test-Path -LiteralPath (Join-Path $_.FullName 'bin\basalt.exe') } |
+        Sort-Object LastWriteTime -Descending | Select-Object -First 1
+    if (-not $d) { return $null }
+    $tk = Get-ChildItem 'C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA' -Directory -Filter 'v13*' -ErrorAction SilentlyContinue |
+        Sort-Object Name -Descending | ForEach-Object { Join-Path $_.FullName 'bin\x64' } |
+        Where-Object { Test-Path -LiteralPath (Join-Path $_ 'cudart64_13.dll') } | Select-Object -First 1
+    if (-not $tk) { return $null }
+    [pscustomobject]@{
+        Dir = $d.FullName; Version = 'main'
+        Exe = Join-Path $d.FullName 'bin\basalt.exe'; Bench = Join-Path $d.FullName 'bin\basalt-bench.exe'
+        Python = $Release.Python; Cuda = $tk
+        PathExtra = Split-Path -Parent $Release.Python   # the release's .venv, so basalt.exe finds its Python server
+    }
+}
+
+function Get-Engine([string]$Root = (Get-Root), [string]$ModelFile = '') {
     # The newest installed release in the Basalt folder -> @{ Dir; Version; Exe; Bench; Python; Cuda }, or $null.
+    # With the model file of a Qwen4 config: the main-branch build in a basalt-main-* folder, when there is one.
+    $e = Get-ReleaseEngine $Root
+    if ($ModelFile) { $m = Get-MainEngine $Root $e $ModelFile; if ($m) { return $m } }
+    return $e
+}
+
+function Get-ReleaseEngine([string]$Root) {
     if (-not $Root -or -not (Test-Path -LiteralPath $Root)) { return $null }
     $dirs = @(Get-ChildItem -LiteralPath $Root -Directory -Filter 'basalt-v*-windows-x64' -ErrorAction SilentlyContinue |
         Where-Object { $_.Name -match '^basalt-v(\d+(\.\d+)+)-windows-x64$' -and (Test-Path -LiteralPath (Join-Path $_.FullName 'bin\basalt.exe')) } |
@@ -1282,8 +1310,11 @@ function Update-CtxHint {
     $ctx = 0
     try { $ctx = Get-CtxOverride } catch { $ui.CtxHint.Text = $_.Exception.Message; return }
     if (-not $ctx) { $ctx = Get-RowContext $row }
-    # KV per position from Basalt's model guides (Qwen3.8-27B: fp16 64 KiB, int8 33 KiB, nvfp4 18 KiB)
+    # KV per position from Basalt's model guides (Qwen3.8-27B: fp16 64 KiB, int8 33 KiB, nvfp4 18 KiB). Qwen4-35B-A3B keeps
+    # KV in 10 attention layers (2 KV heads of 256): int8 10.3 KiB per its sibling's guide, fp16 20 KiB computed from that
+    # shape; its guide gives no figure, and it has no nvfp4 KV yet.
     $kib = if ($row.Quant -match '27B') { @{ 'fp16' = 64; 'int8' = 33; 'nvfp4' = 18 }[[string]$row.Kv] }
+        elseif ($row.Quant -match 'Qwen4') { @{ 'fp16' = 20; 'int8' = 10.3 }[[string]$row.Kv] }
     $hint = if ($kib) { 'KV cache ~{0:n1} GiB of VRAM at {1:n0} tokens ({2} KiB per position with kv {3}).' -f ($ctx * $kib / 1MB), $ctx, $kib, $row.Kv }
         else { "Context $('{0:n0}' -f $ctx) tokens." }
     if (-not (Test-Path -LiteralPath $row.ModelFile)) { $hint += "  The model file is missing: $($row.ModelFile)" }
@@ -1330,7 +1361,7 @@ function Stop-Row($Row) {
 
 function Start-Server($Row, [switch]$Quiet) {
     # -> $true when the server is starting or already up for this config.
-    $engine = Get-Engine
+    $engine = Get-Engine -ModelFile $Row.ModelFile
     if (-not (Test-EngineReady $engine)) {
         [System.Windows.MessageBox]::Show('Basalt is not installed in this folder yet, or its Python environment is missing: the Setup tab installs it.', 'Basalt') | Out-Null
         return $false
@@ -1357,7 +1388,7 @@ function Start-Server($Row, [switch]$Quiet) {
     $title = ('Basalt ' + $Row.Model) -replace '[^\w\-\. ]', ''
     # The server's console output goes to the log (the Open server log viewer follows it); when it ends with an
     # error the window shows the log's end and waits, so the reason stays on screen.
-    $line = "title $title & set `"PATH=$($engine.Cuda);%PATH%`" & $(QPath $engine.Exe) serve --config $(QPath $cfgPath) > $(QPath $Row.Log) 2>&1" +
+    $line = "title $title & set `"PATH=$($engine.Cuda);$(if ($engine.PathExtra) { $engine.PathExtra + ';' })%PATH%`" & $(QPath $engine.Exe) serve --config $(QPath $cfgPath) > $(QPath $Row.Log) 2>&1" +
         " & if errorlevel 1 (powershell -NoProfile -Command `"Get-Content -LiteralPath '$($Row.Log -replace "'", "''")' -Tail 30`" & pause)"
     $style = if ($ui.MinChk.IsChecked) { 'Minimized' } else { 'Normal' }
     $proc = Start-Process -FilePath "$env:SystemRoot\System32\cmd.exe" -ArgumentList "/s /c `"$line`"" `
@@ -1520,7 +1551,8 @@ function Invoke-BenchStep {
 
 function Start-BenchProcess($Row) {
     $job = $script:job
-    $engine = $job.Engine
+    $engine = Get-Engine -ModelFile $Row.ModelFile
+    if (-not (Test-EngineReady $engine)) { $engine = $job.Engine }
     $stamp = Get-Date -Format 'yyyy-MM-dd-HHmmss'
     $dir = Join-Path (Get-Root) "bench\results\$stamp-$(($Row.Model -replace '[^\w\.\-]', '-'))"
     New-Item -ItemType Directory -Force -Path $dir | Out-Null
@@ -1546,7 +1578,7 @@ function Start-BenchProcess($Row) {
     $job.T0 = Get-Date
     $job['out.File'] = Join-Path $TempDir "bench-$PID.none.txt"; $job['out.Pos'] = 0L; $job['out.Dec'] = [Text.Encoding]::UTF8.GetDecoder()
     $job['err.File'] = $err; $job['err.Pos'] = 0L; $job['err.Dec'] = [Text.Encoding]::UTF8.GetDecoder()
-    if (($env:PATH -split ';') -notcontains $engine.Cuda) { $env:PATH = "$($engine.Cuda);$env:PATH" }
+    foreach ($p in @($engine.PathExtra, $engine.Cuda)) { if ($p -and ($env:PATH -split ';') -notcontains $p) { $env:PATH = "$p;$env:PATH" } }
     $job.Proc = Start-Process -FilePath $engine.Bench -ArgumentList $bargs -WorkingDirectory $engine.Dir -WindowStyle Hidden `
         -RedirectStandardOutput $out -RedirectStandardError $err -PassThru
     $null = $job.Proc.Handle   # read while it runs, or ExitCode stays empty once it has ended
