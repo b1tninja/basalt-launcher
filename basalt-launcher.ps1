@@ -62,6 +62,7 @@ $defaults = [ordered]@{
     UnloadOllama  = $true
     Runs          = '1'
     Depths        = '16384'
+    BenchKv       = '(config)'
     StopAfter     = $true
     LastConfig    = ''
 }
@@ -236,7 +237,9 @@ if ($BasaltHome) { $settings.BasaltHome = Clean-Path $BasaltHome }
                 <TextBlock Text="Repetitions" Style="{StaticResource Label}"/>
                 <ComboBox x:Name="RunsBox" Width="60" Margin="0,0,20,0" ToolTip="-r: the whole set this many times; with more than one the first is the cold one, and the table shows mean and spread."/>
                 <TextBlock Text="Prompt depths" Style="{StaticResource Label}"/>
-                <ComboBox x:Name="DepthsBox" Width="160" Margin="0,0,20,0" ToolTip="-p: prompt lengths whose reading speed is measured, in tokens."/>
+                <ComboBox x:Name="DepthsBox" Width="260" Margin="0,0,20,0" ToolTip="-p: prompt lengths whose reading speed is measured, in tokens. Long depths need the KV cache for them: Qwen4-35B-A3B reads up to 1,048,576, the 27B up to 262,144."/>
+                <TextBlock Text="KV cache" Style="{StaticResource Label}"/>
+                <ComboBox x:Name="BenchKvBox" Width="90" Margin="0,0,20,0" ToolTip="--kv for this benchmark only: the config's, or one of the formats a model takes (fp16 and int8 for Qwen4-35B-A3B; the 27B also takes nvfp4). A format the model refuses stops that run with the engine's message."/>
                 <CheckBox x:Name="StopAfterChk" Content="Stop a server this started when done"/>
               </WrapPanel>
               <WrapPanel Margin="0,0,0,8">
@@ -757,6 +760,8 @@ function Start-VsCode($Row) {
     Set-Status ("Opened VS Code in $folder with Continuous $have; {0} points at $($Row.Model) ({1:n0} tokens)." -f $cfg, $raw)
 }
 
+function Show-YesNoCancel([string]$Text) { return [string][System.Windows.MessageBox]::Show($Text, 'Basalt', 'YesNoCancel') }
+
 function Offer-ContinuousCliUpdate {
     # An old Continuous CLI can quit a few seconds after it starts (2.4.4 did, before 2.38), so when the newest release is
     # newer than the installed CLI, offer the update before opening it. -> $true when an update was started (nothing opens
@@ -766,7 +771,7 @@ function Offer-ContinuousCliUpdate {
     $rel = Get-ContinuousRelease
     if (-not ($have -and $rel.Version -and (Compare-Version $have $rel.Version) -lt 0)) { return $false }
     $q = "The Continuous CLI $have is installed and $($rel.Version) is out. Older versions can close right after they start.`n`nUpdate it now? (No opens $have anyway.)"
-    switch ([System.Windows.MessageBox]::Show($q, 'Basalt', 'YesNoCancel')) {
+    switch (Show-YesNoCancel $q) {
         'Yes' { return (Install-ContinuousCli -Update) }
         'Cancel' { return $true }
         default { return $false }
@@ -1198,6 +1203,14 @@ function Test-EngineReady($Engine) {
     return ($Engine -and (Test-Path -LiteralPath $Engine.Python) -and (Test-Path -LiteralPath (Join-Path $Engine.Cuda 'cudart64_13.dll')))
 }
 
+function Find-BasaltHome([string[]]$Candidates = @(Get-CimInstance Win32_LogicalDisk -Filter 'DriveType=3' -ErrorAction SilentlyContinue |
+        Sort-Object DeviceID | ForEach-Object { "$($_.DeviceID)\Basalt" })) {
+    # An install already on some drive (<drive>:\Basalt with a release in it) beats a suggestion: no value stored yet
+    # (a first launch of this GUI on a PC that already runs Basalt) must not start a second Basalt folder.
+    # -> the first candidate folder that holds a release, or $null.
+    return @($Candidates | Where-Object { Get-Engine $_ }) | Select-Object -First 1
+}
+
 function Get-ModelFolder {
     $m = Clean-Path $ui.ModelBox.Text
     if ($m) { return $m }
@@ -1321,6 +1334,13 @@ function Get-RowContext($Row) {
     return 8192   # Basalt's default
 }
 
+function Get-KvKiB([string]$ModelFile, [string]$Kv) {
+    # KiB of KV cache per position for a model file name and a kv format, or $null when the figure is not known.
+    if ($ModelFile -match '27B') { return @{ 'fp16' = 64; 'int8' = 33; 'nvfp4' = 18 }[$Kv] }
+    if ($ModelFile -match 'Qwen4') { return @{ 'fp16' = 20; 'int8' = 10.3 }[$Kv] }
+    return $null
+}
+
 function Update-CtxHint {
     $row = @(Get-SelectedConfigs) | Select-Object -First 1
     if (-not $row) { $ui.CtxHint.Text = ''; return }
@@ -1330,8 +1350,7 @@ function Update-CtxHint {
     # KV per position from Basalt's model guides (Qwen3.8-27B: fp16 64 KiB, int8 33 KiB, nvfp4 18 KiB). Qwen4-35B-A3B keeps
     # KV in 10 attention layers (2 KV heads of 256): int8 10.3 KiB per its sibling's guide, fp16 20 KiB computed from that
     # shape; its guide gives no figure, and it has no nvfp4 KV yet.
-    $kib = if ($row.Quant -match '27B') { @{ 'fp16' = 64; 'int8' = 33; 'nvfp4' = 18 }[[string]$row.Kv] }
-        elseif ($row.Quant -match 'Qwen4') { @{ 'fp16' = 20; 'int8' = 10.3 }[[string]$row.Kv] }
+    $kib = Get-KvKiB $row.Quant $row.Kv
     $hint = if ($kib) { 'KV cache ~{0:n1} GiB of VRAM at {1:n0} tokens ({2} KiB per position with kv {3}).' -f ($ctx * $kib / 1MB), $ctx, $kib, $row.Kv }
         else { "Context $('{0:n0}' -f $ctx) tokens." }
     if (-not (Test-Path -LiteralPath $row.ModelFile)) { $hint += "  The model file is missing: $($row.ModelFile)" }
@@ -1566,6 +1585,13 @@ function Invoke-BenchStep {
     }
 }
 
+function Get-BenchKv($Row) {
+    # The kv format for a benchmark: the Benchmark tab's choice, else the config's.
+    $k = [string]$ui.BenchKvBox.SelectedItem
+    if ($k -and $k -notmatch '^\(') { return $k }
+    return [string](Get-CfgValue $Row.Cfg 'kv')
+}
+
 function Start-BenchProcess($Row) {
     $job = $script:job
     $engine = Get-Engine -ModelFile $Row.ModelFile
@@ -1581,7 +1607,7 @@ function Start-BenchProcess($Row) {
     if ($depths -match '^\d') { $bargs += " -p $depths" }
     # the engine settings that change the speed, from the config and the launch overrides
     $eng = @()
-    $kv = Get-CfgValue $Row.Cfg 'kv'
+    $kv = Get-BenchKv $Row
     if ($kv) { $eng += "--kv $kv" }
     $spec = if ([string]$ui.SpecBox.SelectedItem -match '^\d+') { $Matches[0] } else { Get-CfgValue $Row.Cfg 'spec' }
     if ($null -ne $spec -and "$spec" -ne '') { $eng += "--spec $spec" }
@@ -2018,7 +2044,9 @@ foreach ($v in @('(default)') + $ThinkingLevels) { [void]$ui.PlanThinkingBox.Ite
 $ui.PlanThinkingBox.SelectedItem = $(if ($ThinkingLevels -contains $settings.PlanThinking) { $settings.PlanThinking } else { '(default)' })
 foreach ($v in 1..5) { [void]$ui.RunsBox.Items.Add([string]$v) }
 $ui.RunsBox.SelectedItem = $(if ([string]$settings.Runs -match '^[1-5]$') { [string]$settings.Runs } else { '1' })
-$ui.DepthsBox.ItemsSource = @('16384', '16384,65536', '16384,32768,65536,131072', '(none: decode only)')
+$ui.DepthsBox.ItemsSource = @('16384', '16384,65536', '16384,32768,65536,131072', '16384,65536,262144', '16384,65536,262144,1048576', '(none: decode only)')
+$ui.BenchKvBox.ItemsSource = @('(config)', 'fp16', 'int8', 'nvfp4')
+$ui.BenchKvBox.SelectedItem = $(if (@($ui.BenchKvBox.ItemsSource) -contains $settings.BenchKv) { $settings.BenchKv } else { '(config)' })
 $ui.DepthsBox.SelectedItem = $(if (@($ui.DepthsBox.ItemsSource) -contains $settings.Depths) { $settings.Depths } else { '16384' })
 
 $ui.RootBrowse.Add_Click({
@@ -2129,6 +2157,7 @@ $window.Add_Closing({
         UnloadOllama  = [bool]$ui.OllamaChk.IsChecked
         Runs          = [string]$ui.RunsBox.SelectedItem
         Depths        = [string]$ui.DepthsBox.SelectedItem
+        BenchKv       = [string]$ui.BenchKvBox.SelectedItem
         StopAfter     = [bool]$ui.StopAfterChk.IsChecked
         LastConfig    = $(if ($sel.Count -gt 0) { $sel[0].Path } else { '' })
     }
@@ -2140,10 +2169,7 @@ $window.Add_Closing({
 $home0 = @($settings.BasaltHome, (Get-BasaltReg 'BasaltHome')) | Where-Object { $_ } | Select-Object -First 1
 if ($BasaltHome) { $home0 = Clean-Path $BasaltHome }
 if (-not $home0) {
-    # An install already on some drive (<drive>:\Basalt with a release in it) beats a suggestion: no value stored yet
-    # (a first launch of this GUI on a PC that already runs Basalt) must not start a second Basalt folder.
-    $home0 = @(Get-CimInstance Win32_LogicalDisk -Filter 'DriveType=3' -ErrorAction SilentlyContinue | Sort-Object DeviceID |
-        ForEach-Object { "$($_.DeviceID)\Basalt" } | Where-Object { Get-Engine $_ }) | Select-Object -First 1
+    $home0 = Find-BasaltHome
     if ($home0) { Set-BasaltReg 'BasaltHome' $home0 }
 }
 if (-not $home0) {
