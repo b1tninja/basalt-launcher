@@ -2035,7 +2035,7 @@ $ui.MinChk.IsChecked = [bool]$settings.Minimized
 $ui.OllamaChk.IsChecked = [bool]$settings.UnloadOllama
 $ui.StopAfterChk.IsChecked = [bool]$settings.StopAfter
 $ui.ModelBox.Text = [string]$settings.ModelFolder
-foreach ($v in @('(config)', '8192', '32768', '65536', '131072', '196608', '262144')) { [void]$ui.CtxBox.Items.Add($v) }
+foreach ($v in @('(config)', '8192', '32768', '65536', '131072', '196608', '262144', '524288', '1048576')) { [void]$ui.CtxBox.Items.Add($v) }
 $ui.CtxBox.Text = $(if ($settings.Context) { $settings.Context } else { '(config)' })
 $ui.SpecBox.ItemsSource = @('(config)', '0 (off)') + @(2, 4, 8, 12, 16 | ForEach-Object { [string]$_ }); $ui.SpecBox.SelectedIndex = 0
 foreach ($v in @('(default)') + $ThinkingLevels) { [void]$ui.ThinkingBox.Items.Add($v) }
