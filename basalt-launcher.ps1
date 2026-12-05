@@ -48,6 +48,14 @@ Add-Type -AssemblyName PresentationFramework
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Net.Http
 
+# The taskbar groups a window under its process's AppUserModelID, which for this script is powershell.exe's, so it
+# showed PowerShell's icon. Giving the process its own ID makes the taskbar use the window's icon (and lets a
+# taskbar pin of this window keep it).
+try {
+    Add-Type -Namespace BasaltLauncher -Name Shell -MemberDefinition '[System.Runtime.InteropServices.DllImport("shell32.dll")] public static extern int SetCurrentProcessExplicitAppUserModelID([System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.LPWStr)] string AppID);'
+    [void][BasaltLauncher.Shell]::SetCurrentProcessExplicitAppUserModelID('b1tninja.BasaltLauncher')
+} catch {}
+
 # ------------------------------------------------------------------------------------ settings
 $defaults = [ordered]@{
     BasaltHome    = ''
