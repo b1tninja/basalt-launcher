@@ -199,7 +199,9 @@ try {
         $o = @(Get-VectorOffers 'A:\models\basalt\Qwen4-35B-A3B-RadixArk-NVFP4.basalt' $rm.Vectors | Where-Object { -not $_.Refusal })
         Assert-Is (($o | ForEach-Object { $_.Entry.id }) -join ',') 'qwen4-refusal-mean-v1' 'the RadixArk pack is offered the Qwen4 vector and nothing else'
         $o = @(Get-VectorOffers 'A:\models\basalt\Qwen3.8-FN-NVFP4-DQ6_K.basalt' $rm.Vectors | Where-Object { -not $_.Refusal })
-        Assert-Is $o.Count 0 'the Flash-Next NVFP4 pack is offered none (no basalt measurement)'
+        Assert-Is $o.Count 0 'the NVIDIA-derived Flash-Next NVFP4 pack is offered none (no basalt measurement matches it)'
+        $o = @(Get-VectorOffers 'A:\models\basalt\Qwen3.8-FN-RedHat-NVFP4.basalt' $rm.Vectors | Where-Object { -not $_.Refusal })
+        Assert-Is (($o | ForEach-Object { $_.Entry.id }) -join ',') 'flash-next-refusal-gptq-v1' 'the RedHat Flash-Next NVFP4 pack is offered Strata''s vector, measured on it'
     } else { Write-Host '  skip the shared manifest on this PC (not there)' }
 
     $cfg = '{"version":2,"models":[{"model":"A:/models/x-NVFP4.basalt","alias":"x","kv":"int8"}],"engine":{"vram-reserve-mib":700,"control-vector-scaled":"old.gguf:1.0","cvec-mode":"add"},"server":{"host":"127.0.0.1","port":8090}}' | ConvertFrom-Json
