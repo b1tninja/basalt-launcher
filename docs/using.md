@@ -20,9 +20,9 @@ The overrides apply to one launch; the config file is not changed:
   on the GPU (Qwen3.8-27B: 33 KiB per position with int8 KV, 64 with fp16, 18 with nvfp4; Qwen4-35B-A3B: about 10 KiB
   with int8, 20 with fp16, from its 10 attention layers; it has no nvfp4 KV).
 
-A config whose model file name contains `Qwen4` starts with a Basalt build from a `basalt-main-*` folder in the Basalt
-folder (a source build of the main branch, which no release includes yet) when there is one, and the CUDA Toolkit 13
-runtime. It uses the newest release's `.venv` for the Python server. Other models keep using the newest release.
+Releases from 0.7.0 run Qwen4. When the newest installed release is older, a config whose model file name contains `Qwen4`
+starts with a Basalt build from a `basalt-main-*` folder in the Basalt folder (a source build of the main branch) when there is
+one, with the CUDA Toolkit 13 runtime and the release's `.venv` for the Python server.
 - **Draft depth** (`spec`): tokens the drafter proposes per check; 0 turns drafting off. Answers are the same either way.
 - **VRAM reserve MiB** (`vram-reserve-mib`): GPU memory Basalt leaves for other programs (its default 700, at least 256
   on Windows).
