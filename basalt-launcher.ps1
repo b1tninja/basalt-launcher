@@ -1175,10 +1175,10 @@ function Set-BasaltReg([string]$Name, [string]$Value) {
 }
 
 function Get-MainEngine([string]$Root, $Release, [string]$ModelFile) {
-    # A model that no release runs yet (Qwen4) needs a source build of Basalt's main branch, kept in a
+    # Qwen4 releases started with Basalt 0.7.0: an older release (0.6.2) needs a source build of Basalt's main branch, kept in a
     # basalt-main-* folder of the Basalt folder, with the newest release's .venv for its Python server and
     # the CUDA Toolkit's runtime (the build links against it) -> an engine like Get-Engine's, or $null.
-    if (-not $Release -or $ModelFile -notmatch 'Qwen4') { return $null }
+    if (-not $Release -or $ModelFile -notmatch 'Qwen4' -or [version]$Release.Version -ge [version]'0.7.0') { return $null }
     $d = Get-ChildItem -LiteralPath $Root -Directory -Filter 'basalt-main*' -ErrorAction SilentlyContinue |
         Where-Object { Test-Path -LiteralPath (Join-Path $_.FullName 'bin\basalt.exe') } |
         Sort-Object LastWriteTime -Descending | Select-Object -First 1
@@ -1197,7 +1197,7 @@ function Get-MainEngine([string]$Root, $Release, [string]$ModelFile) {
 
 function Get-Engine([string]$Root = (Get-Root), [string]$ModelFile = '') {
     # The newest installed release in the Basalt folder -> @{ Dir; Version; Exe; Bench; Python; Cuda }, or $null.
-    # With the model file of a Qwen4 config: the main-branch build in a basalt-main-* folder, when there is one.
+    # With the model file of a Qwen4 config and a release older than 0.7.0: the build in a basalt-main-* folder, when there is one.
     $e = Get-ReleaseEngine $Root
     if ($ModelFile) { $m = Get-MainEngine $Root $e $ModelFile; if ($m) { return $m } }
     return $e

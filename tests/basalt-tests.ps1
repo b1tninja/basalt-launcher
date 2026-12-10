@@ -93,6 +93,11 @@ try {
     Assert-Is (Get-Engine $r1 'D:\m\Qwen3.8-27B-QUASAR-NVFP4.basalt').Version '0.6.10' 'a model that releases run keeps the release'
     $q4 = Get-Engine $r1 'D:\m\Qwen4-35B-A3B-NVFP4.basalt'
     Assert-Is $q4.Version '0.6.10' 'a Qwen4 model without a basalt-main-* build falls back to the release'
+    $r3 = Join-Path $TempDir 'd'
+    New-Release $r3 '0.7.2'
+    New-Item -ItemType Directory -Force -Path (Join-Path $r3 'basalt-main-test\bin') | Out-Null
+    Set-Content -LiteralPath (Join-Path $r3 'basalt-main-test\bin\basalt.exe') -Value 'x'
+    Assert-Is (Get-Engine $r3 'D:\m\Qwen4-35B-A3B-NVFP4.basalt').Version '0.7.2' 'a release from 0.7.0 on runs Qwen4: it wins over a leftover basalt-main-* build'
     $toolkit = @(Get-ChildItem 'C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA' -Directory -Filter 'v13*' -ErrorAction SilentlyContinue |
         Where-Object { Test-Path -LiteralPath (Join-Path $_.FullName 'bin\x64\cudart64_13.dll') }).Count -gt 0
     New-Item -ItemType Directory -Force -Path (Join-Path $r1 'basalt-main-test\bin') | Out-Null
