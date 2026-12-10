@@ -24,7 +24,9 @@ function Assert-Is($Got, $Want, [string]$What) {
 Invoke-Expression ((Get-FunctionText $gui @('Clean-Path', 'Format-Tokens', 'Get-ConfigModel', 'Get-CfgValue', 'Resolve-ModelPath',
     'Get-CtxOverride', 'Get-OverriddenConfig', 'Get-EffectiveConfig', 'Get-RowContext', 'Compare-Version', 'Get-BenchSummary',
     'Get-ReleaseEngine', 'Get-MainEngine', 'Get-Engine', 'Find-BasaltHome', 'Get-KvKiB', 'Get-BenchKv',
-    'Offer-ContinuousCliUpdate', 'Show-YesNoCancel')) -join "`n")
+    'Offer-ContinuousCliUpdate', 'Show-YesNoCancel',
+    'ConvertTo-LooseKey', 'ConvertTo-LooseRegex', 'Get-ModelShape', 'Test-VectorEntry', 'Read-VectorManifest',
+    'Find-VectorMeasurement', 'Get-VectorRefusal', 'Get-VectorOffers', 'New-UncensorVariant')) -join "`n")
 
 $TempDir = Join-Path $env:TEMP ('basalt-launcher-tests-' + [Guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path (Join-Path $TempDir 'home') | Out-Null
@@ -132,6 +134,89 @@ try {
     Assert-Is "$(Offer-ContinuousCliUpdate) $($null -eq $script:installed)" 'True True' 'Cancel: nothing opens, nothing installs'
     $script:have = '2.38.9'; $script:newest = '2.38.10'; $script:answer = 'No'
     Assert-Is "$(Offer-ContinuousCliUpdate)" 'False' '2.38.10 is newer than 2.38.9 (asked, and No opens it)'
+
+    Write-Host '--- control vectors: the shared manifest, the guard and the variant config'
+    $vdir = Join-Path $TempDir 'vectors'
+    New-Item -ItemType Directory -Path $vdir | Out-Null
+    $hex = 'a' * 64
+    function New-Entry([string]$Id, [int]$Hidden, [int]$Layers, [string]$Quant = 'NVFP4', [string]$Engine = 'basalt', [string[]]$Never = @('NVIDIA NVFP4', 'FP4-Local')) {
+        [pscustomobject]@{ id = $Id; file = "$Id.gguf"; sha256 = $hex; effect = 'refusal-removal'
+            geometry = [pscustomobject]@{ hidden_size = $Hidden; layers_covered = @(1, 38); model_layers = $Layers }
+            apply = [pscustomobject]@{ mode = 'project'; dir = 'per-layer'; scale = 1.0; layer_range = @(7, 27) }
+            source = [pscustomobject]@{ licence = 'test' }
+            measured_on = @([pscustomobject]@{ model = 'Qwen4-35B-A3B'; quant = "$Quant (checkpoint converted by Basalt)"; engine = $Engine; measured = 'a test' })
+            never_use_with = $Never }
+    }
+    $q4 = New-Entry 'q4' 2048 40
+    Assert-Is (Test-VectorEntry $q4) '' 'a complete entry is usable'
+    $bad = New-Entry 'bad' 2048 40; $bad.sha256 = 'xyz'
+    Assert-Is ((Test-VectorEntry $bad) -like '*SHA-256*') $true 'an entry with a bad sum is refused'
+    $bad = New-Entry 'bad' 2048 40; $bad.apply.layer_range = @(0, 27)
+    Assert-Is ((Test-VectorEntry $bad) -like '*outside geometry.layers_covered*') $true 'a layer range outside the covered layers is refused'
+    $bad = New-Entry 'bad' 2048 40; $bad.apply.mode = 'subtract'
+    Assert-Is ((Test-VectorEntry $bad) -like '*not project or add*') $true 'an unknown mode is refused'
+    $bad = New-Entry 'bad' 2048 40; $bad.file = '..\x.gguf'
+    Assert-Is ((Test-VectorEntry $bad) -like '*plain file name*') $true 'a file name with a path is refused'
+
+    Assert-Is (Get-ModelShape 'A:\m\Qwen4-35B-A3B-RadixArk-NVFP4.basalt').Hidden 2048 'Qwen4-35B-A3B is 2048 wide'
+    Assert-Is (Get-ModelShape 'A:\m\Qwen3.8-FN-NVFP4-DQ6_K.basalt').Layers 48 'Flash-Next has 48 layers'
+    Assert-Is ($null -eq (Get-ModelShape 'A:\m\Qwen3.8-27B-QUASAR-NVFP4.basalt')) $true 'a model whose shape cannot be told has none (fail closed)'
+
+    Assert-Is (Get-VectorRefusal 'A:\m\Qwen4-35B-A3B-RadixArk-NVFP4.basalt' $q4) '' 'Qwen4 NVFP4 on Basalt: offered'
+    Assert-Is (Get-VectorRefusal 'A:\m\Qwen4-35B-A3B-NVFP4.basalt' $q4) '' 'the official Qwen4 NVFP4 pack matches the same measurement'
+    Assert-Is ((Get-VectorRefusal 'A:\m\Qwen4-35B-A3B-unsloth-UD-Q4_K_XL.basalt' $q4) -like '*not measured*') $true 'other weights of the same model: not measured, refused'
+    Assert-Is ((Get-VectorRefusal 'A:\m\NVIDIA-Qwen4-35B-A3B-NVFP4.basalt' $q4) -like '*NVIDIA''s NVFP4*') $true 'the licence guard refuses NVIDIA weights in code'
+    $noguard = New-Entry 'noguard' 2048 40 'NVFP4' 'basalt' @()
+    Assert-Is ((Get-VectorRefusal 'A:\m\NVIDIA-NVFP4-Qwen4-35B-A3B.basalt' $noguard) -like '*NVIDIA''s NVFP4*') $true 'an empty never_use_with cannot remove the code guard'
+    $fp = New-Entry 'fp' 2048 40 'NVFP4' 'basalt' @('FP4-Local')
+    Assert-Is ((Get-VectorRefusal 'A:\m\Qwen4-35B-A3B-FP4-Local-NVFP4.basalt' $fp) -ne '') $true 'FP4-Local is refused too'
+    $strata = New-Entry 'strata' 2048 40 'NVFP4' 'strata'
+    Assert-Is ((Get-VectorRefusal 'A:\m\Qwen4-35B-A3B-NVFP4.basalt' $strata) -like '*not measured*') $true 'a measurement on another engine does not count'
+    $fn = New-Entry 'fn' 2560 48
+    $fn.measured_on[0].model = 'Qwen3.8-FN'   # the pack's own name; a manifest that says Flash-Next does not match 'FN' (fail closed)
+    Assert-Is ((Get-VectorRefusal 'A:\m\Qwen3.8-FN-NVFP4-DQ6_K.basalt' $fn) -eq '') $true 'Flash-Next with a basalt measurement for it is offered'
+    Assert-Is ((Get-VectorRefusal 'A:\m\Qwen4-35B-A3B-NVFP4.basalt' $fn) -like '*is for a model 2560 wide*') $true 'a 2560-wide vector is not offered to a 2048-wide model'
+    $deep = New-Entry 'deep' 2048 64
+    Assert-Is ((Get-VectorRefusal 'A:\m\Qwen4-35B-A3B-NVFP4.basalt' $deep) -like '*with 64 layers*') $true 'the layer count has to match as well as the width'
+    Assert-Is ((Get-VectorRefusal 'A:\m\Other-model-NVFP4.basalt' $q4) -like '*cannot be told*') $true 'an unknown model is refused'
+    $offers = @(Get-VectorOffers 'A:\m\Qwen4-35B-A3B-NVFP4.basalt' @($q4, $fn))
+    Assert-Is "$($offers.Count) $($offers[0].Refusal -eq '') $($offers[1].Refusal -ne '')" '2 True True' 'one row per entry, with its refusal'
+
+    $man = Read-VectorManifest (Join-Path $TempDir 'nowhere')
+    Assert-Is $man.Found $false 'no manifest folder: not found'
+    '{"schema_version": 2, "vectors": []}' | Set-Content -LiteralPath (Join-Path $vdir 'manifest.json') -Encoding ascii
+    Assert-Is ((Read-VectorManifest $vdir).Found) $false 'another schema version is not read'
+    @{ schema_version = 1; vectors = @($q4, $q4, $bad) } | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath (Join-Path $vdir 'manifest.json') -Encoding ascii
+    $man = Read-VectorManifest $vdir
+    Assert-Is "$($man.Found) $($man.Vectors.Count) $($man.Notes.Count)" 'True 1 2' 'a repeated id and a bad entry are skipped, with a note each'
+
+    $real = 'A:\control-vectors'
+    if (Test-Path -LiteralPath (Join-Path $real 'manifest.json')) {
+        $rm = Read-VectorManifest $real
+        Assert-Is "$($rm.Found) $($rm.Notes.Count)" 'True 0' 'the shared manifest on this PC parses with no skipped entries'
+        $names = @($rm.Vectors | ForEach-Object { $_.id }) -join ','
+        Assert-Is ($names -like '*qwen4-refusal-mean-v1*') $true 'it lists the Qwen4 vector'
+        $o = @(Get-VectorOffers 'A:\models\basalt\Qwen4-35B-A3B-RadixArk-NVFP4.basalt' $rm.Vectors | Where-Object { -not $_.Refusal })
+        Assert-Is (($o | ForEach-Object { $_.Entry.id }) -join ',') 'qwen4-refusal-mean-v1' 'the RadixArk pack is offered the Qwen4 vector and nothing else'
+        $o = @(Get-VectorOffers 'A:\models\basalt\Qwen3.8-FN-NVFP4-DQ6_K.basalt' $rm.Vectors | Where-Object { -not $_.Refusal })
+        Assert-Is $o.Count 0 'the NVIDIA-derived Flash-Next NVFP4 pack is offered none (no basalt measurement matches it)'
+        $o = @(Get-VectorOffers 'A:\models\basalt\Qwen3.8-FN-RedHat-NVFP4.basalt' $rm.Vectors | Where-Object { -not $_.Refusal })
+        Assert-Is (($o | ForEach-Object { $_.Entry.id }) -join ',') 'flash-next-refusal-gptq-v1' 'the RedHat Flash-Next NVFP4 pack is offered Strata''s vector, measured on it'
+    } else { Write-Host '  skip the shared manifest on this PC (not there)' }
+
+    $cfg = '{"version":2,"models":[{"model":"A:/models/x-NVFP4.basalt","alias":"x","kv":"int8"}],"engine":{"vram-reserve-mib":700,"control-vector-scaled":"old.gguf:1.0","cvec-mode":"add"},"server":{"host":"127.0.0.1","port":8090}}' | ConvertFrom-Json
+    $v = New-UncensorVariant $cfg 'basalt-x.json' $q4 'A:\control-vectors\q4.gguf' 8123
+    Assert-Is $v.File 'basalt-x-uncensored.json' 'the variant''s file name'
+    $txt = $v.Cfg | ConvertTo-Json -Depth 20
+    $back = $txt | ConvertFrom-Json
+    Assert-Is (@($back.models).Count) 1 'models stays a list'
+    Assert-Is ($txt -match '"models":\s*\[') $true 'models is written as a JSON array'
+    Assert-Is "$($back.models[0].alias) $($back.server.port) $($back.server.host) $($back.models[0].kv)" 'x-uncensored 8123 127.0.0.1 int8' 'its own alias and port; the other settings stay'
+    Assert-Is "$($back.engine.'control-vector-scaled') $(@($back.engine.'control-vector-layer-range') -join ',') $($back.engine.'cvec-mode') $($back.engine.'cvec-dir') $($back.engine.'vram-reserve-mib')" 'A:/control-vectors/q4.gguf:1.0 7,27 project per-layer 700' 'the vector flags replace the old ones'
+    Assert-Is ((@($back.engine.PSObject.Properties.Name) | Where-Object { $_ -eq 'cvec-mode' }).Count) 1 'no duplicate vector key'
+    Assert-Is $cfg.server.port 8090 'the original config object is not changed'
+    $again = New-UncensorVariant $back 'basalt-x-uncensored.json' $q4 'A:\control-vectors\q4.gguf' 8124
+    Assert-Is "$($again.File) $($again.Cfg.models[0].alias)" 'basalt-x-uncensored.json x-uncensored' 'rebuilding a variant keeps one -uncensored'
 } finally { Remove-Item -LiteralPath $TempDir -Recurse -Force -ErrorAction SilentlyContinue }
 
 if ($script:failed) { Write-Host "$script:failed failed" -ForegroundColor Red; exit 1 }

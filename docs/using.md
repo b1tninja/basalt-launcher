@@ -28,6 +28,28 @@ runtime. It uses the newest release's `.venv` for the Python server. Other model
   on Windows).
 - **Shorten an answer that would not fit** (`fit-max-tokens`).
 
+## Uncensored variants (optional, nothing included)
+
+**Uncensored variant...** makes a copy of the selected model's config, `basalt-<name>-uncensored.json`, with its own alias and
+port, that runs a control vector: a small GGUF file of one direction per layer that stops the model declining requests. The
+original config is not changed, and nothing here ships a vector or fetches one.
+
+Which vectors there are, and for which models, is written in `manifest.json` in the **Control vectors** folder (Setup tab; by
+default `control-vectors` on the Basalt folder's drive, else beside the model files). Strata Launcher reads the same folder
+and manifest. A vector is offered only when all of these hold:
+
+- the manifest entry is complete and the file is in the folder with the SHA-256 sum the manifest gives (a file that does not
+  match is never used);
+- the model's hidden size and layer count, told from its `.basalt` file name, both equal the entry's (Qwen4-35B-A3B is 2048 wide
+  with 40 layers, Flash-Next 2560 with 48), and the vector's layers are inside the model's;
+- the entry names a `measured_on` row for engine `basalt` whose model and quant words are in the file name. A model whose shape
+  or weights cannot be told gets nothing;
+- the file name does not say NVIDIA or FP4-Local. That refusal is in the launcher, not the manifest: NVIDIA's licence does not
+  allow bypassing the model's safety guardrails, and a manifest can add refusals but never remove one.
+
+The confirmation shows what was measured and what was not. Removing refusals removes a safety behaviour: you are responsible
+for what the model writes with it on. On Basalt's Qwen4 path a vector is on for every request, so the variant is its own config.
+
 ## Coding with Continuous
 
 **Open VS Code** installs [Continuous](https://github.com/b1tninja/continuous) from the VS Code Marketplace when it is

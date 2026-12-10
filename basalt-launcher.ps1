@@ -48,10 +48,19 @@ Add-Type -AssemblyName PresentationFramework
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Net.Http
 
+# The taskbar groups a window under its process's AppUserModelID, which for this script is powershell.exe's, so it
+# showed PowerShell's icon. Giving the process its own ID makes the taskbar use the window's icon (and lets a
+# taskbar pin of this window keep it).
+try {
+    Add-Type -Namespace BasaltLauncher -Name Shell -MemberDefinition '[System.Runtime.InteropServices.DllImport("shell32.dll")] public static extern int SetCurrentProcessExplicitAppUserModelID([System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.LPWStr)] string AppID);'
+    [void][BasaltLauncher.Shell]::SetCurrentProcessExplicitAppUserModelID('b1tninja.BasaltLauncher')
+} catch {}
+
 # ------------------------------------------------------------------------------------ settings
 $defaults = [ordered]@{
     BasaltHome    = ''
     ModelFolder   = ''
+    VectorFolder  = ''
     ProjectFolder = [Environment]::GetFolderPath('UserProfile')
     Thinking      = ''
     PlanThinking  = 'xhigh'
@@ -194,6 +203,7 @@ if ($BasaltHome) { $settings.BasaltHome = Clean-Path $BasaltHome }
               <Button x:Name="LogBtn" Content="Open server log"/>
               <Button x:Name="ConfigBtn" Content="Open config"/>
               <Button x:Name="RemoveModelBtn" Content="Remove model..." ToolTip="Delete this config, and its .basalt file when no other config uses it"/>
+              <Button x:Name="UncensorBtn" Content="Uncensored variant..." ToolTip="Make a copy of this config that runs a control vector from the shared control-vectors folder, for models it was measured on (none is included)"/>
             </WrapPanel>
             <Separator Margin="0,16,0,12"/>
             <TextBlock Text="Code with Continuous" FontWeight="SemiBold" Margin="0,0,0,8"/>
@@ -306,6 +316,16 @@ if ($BasaltHome) { $settings.BasaltHome = Clean-Path $BasaltHome }
               <TextBlock Text="Model files" Style="{StaticResource Label}"/>
               <TextBox Grid.Column="1" x:Name="ModelBox" ToolTip="Where downloaded .basalt model files go (16-60 GB each). Default: models in the Basalt folder."/>
               <Button Grid.Column="2" x:Name="ModelBrowse" Content="Browse..." Margin="8,0,0,0"/>
+            </Grid>
+            <Grid DockPanel.Dock="Top" Margin="0,0,0,10">
+              <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="120"/>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="Auto"/>
+              </Grid.ColumnDefinitions>
+              <TextBlock Text="Control vectors" Style="{StaticResource Label}"/>
+              <TextBox Grid.Column="1" x:Name="VectorBox" ToolTip="The folder with manifest.json and the control vectors it lists, shared with Strata Launcher. Default: control-vectors on the Basalt folder's drive, else beside the model files. Nothing here is installed or fetched by this launcher."/>
+              <Button Grid.Column="2" x:Name="VectorBrowse" Content="Browse..." Margin="8,0,0,0"/>
             </Grid>
             <DockPanel DockPanel.Dock="Bottom" Margin="0,8,0,0">
               <Button x:Name="SetupRefreshBtn" DockPanel.Dock="Right" Content="Check again" Margin="8,0,0,0"/>
@@ -1918,6 +1938,191 @@ function Update-SetupWatch {
     if ($failed) { Set-Status $failed }
 }
 
+# ------------------------------------------------------------------------------------ control vectors
+# A control vector is a small GGUF file of one direction per layer. The Launch tab's Uncensored variant... makes a copy of a
+# model's config that runs one. Which vectors there are, and for which models, is written in a manifest (manifest.json)
+# in a folder shared with Strata Launcher: the Setup tab's Control vectors folder. This launcher ships no vector and fetches
+# none: it only reads the files that are in that folder.
+#
+# The manifest decides the vectors, their files and SHA-256 sums, the model shape each is for (a hidden size AND a layer
+# count, both equal to the model's), the arguments that apply it, and the weights it was measured on.
+# It does not decide the licence guard: that is here, in code. The manifest's never_use_with and not_for add refusals,
+# nothing in it removes one. A model whose shape or weights cannot be told is refused (fail closed): a .basalt file does
+# not always say where its weights came from, so a vector is offered only for weights its manifest entry names as
+# measured on Basalt.
+function ConvertTo-LooseKey([string]$Text) { ($Text.ToLower() -replace '[^a-z0-9]', '') }
+
+function ConvertTo-LooseRegex([string]$Text) {
+    # "NVIDIA NVFP4" -> NVIDIA[\s_.\-]*NVFP4: the words, with whatever separates them in a file name
+    (($Text.Trim() -split '[\s_.\-]+' | Where-Object { $_ } | ForEach-Object { [regex]::Escape($_) }) -join '[\s_.\-]*')
+}
+
+function Get-ModelShape([string]$ModelFile) {
+    # The model's hidden size and layer count from its file name -> @{ Name; Hidden; Layers }, or $null when they cannot be told.
+    $n = [IO.Path]::GetFileName($ModelFile)
+    if ($n -match '(?i)Qwen4-35B-A3B') { return [pscustomobject]@{ Name = 'Qwen4-35B-A3B'; Hidden = 2048; Layers = 40 } }
+    if ($n -match '(?i)Flash-?Next|Qwen3\.8-FN') { return [pscustomobject]@{ Name = 'Qwen3.8-Flash-Next'; Hidden = 2560; Layers = 48 } }
+    return $null
+}
+
+function Test-VectorEntry($V) {
+    # '' when a manifest entry is usable, else what is wrong with it.
+    $int = { param($x) $n = 0; [int]::TryParse("$x", [ref]$n) }
+    foreach ($k in 'id', 'file', 'sha256') { if (-not $V.$k) { return "no $k" } }
+    if ("$($V.sha256)" -notmatch '^[0-9a-fA-F]{64}$') { return 'its sha256 is not a SHA-256 sum' }
+    foreach ($k in 'file', 'sidecar', 'readme') {
+        if ($V.$k -and "$($V.$k)" -notmatch '^\w[\w.\-]*$') { return "$k is not a plain file name" }
+        if ($k -ne 'file' -and $V.$k -and "$($V."${k}_sha256")" -notmatch '^[0-9a-fA-F]{64}$') { return "$k has no ${k}_sha256" }
+    }
+    $g = $V.geometry
+    if (-not $g -or -not (& $int $g.hidden_size) -or -not (& $int $g.model_layers)) { return 'no geometry (hidden_size, model_layers)' }
+    $lc = @($g.layers_covered)
+    if ($lc.Count -ne 2 -or -not (& $int $lc[0]) -or -not (& $int $lc[1])) { return 'geometry.layers_covered is not [first, last]' }
+    $a = $V.apply
+    if (-not $a -or "$($a.mode)" -notmatch '^[\w\-]+$' -or "$($a.dir)" -notmatch '^[\w\-]+$' -or "$($a.scale)" -notmatch '^\d+(\.\d+)?$') { return 'no apply (mode, dir, scale, layer_range)' }
+    if ("$($a.mode)" -notin 'project', 'add') { return "apply.mode is $($a.mode), not project or add" }
+    $lr = @($a.layer_range)
+    if ($lr.Count -ne 2 -or -not (& $int $lr[0]) -or -not (& $int $lr[1])) { return 'apply.layer_range is not [first, last]' }
+    if ([int]$lr[0] -gt [int]$lr[1] -or [int]$lr[0] -lt [int]$lc[0] -or [int]$lr[1] -gt [int]$lc[1]) { return 'apply.layer_range is outside geometry.layers_covered' }
+    return ''
+}
+
+function Read-VectorManifest([string]$Folder) {
+    # -> @{ Found; Vectors; Notes }. Found is $false without a usable schema_version 1 manifest.json in the folder.
+    $none = @{ Found = $false; Vectors = @(); Notes = @() }
+    $path = if ($Folder) { Join-Path $Folder 'manifest.json' }
+    if (-not $path -or -not (Test-Path -LiteralPath $path)) { return $none }
+    try { $m = Get-Content -LiteralPath $path -Raw -Encoding UTF8 | ConvertFrom-Json } catch {
+        $none.Notes = @("$path is not valid JSON ($($_.Exception.Message)).") ; return $none
+    }
+    if ($m.schema_version -ne 1 -or -not $m.vectors) { $none.Notes = @("$path is not a schema_version 1 manifest."); return $none }
+    $ok = @(); $notes = @(); $seen = @{}
+    foreach ($v in @($m.vectors)) {
+        $why = Test-VectorEntry $v
+        if (-not $why -and $seen[[string]$v.id]) { $why = 'its id is used twice' }
+        if ($why) { $notes += "Skipped $(if ($v.id) { $v.id } else { 'an entry' }) in the manifest: $why." } else { $seen[[string]$v.id] = $true; $ok += $v }
+    }
+    return @{ Found = $true; Vectors = $ok; Notes = $notes }
+}
+
+function Find-VectorMeasurement([string]$Files, $Entry) {
+    # The manifest's measured_on entry (engine basalt) whose model and quant words are in these weights' file names, or $null.
+    $key = ConvertTo-LooseKey $Files
+    foreach ($mo in @($Entry.measured_on | Where-Object { [string]$_.engine -eq 'basalt' })) {
+        $model = ConvertTo-LooseKey ([string]$mo.model)
+        $quants = @((([string]$mo.quant) -replace '\([^)]*\)', '') -split ',' | ForEach-Object { ConvertTo-LooseKey $_ } | Where-Object { $_ })
+        if ($model -and $key.Contains($model) -and @($quants | Where-Object { $key.Contains($_) }).Count) { return $mo }
+    }
+    return $null
+}
+
+function Get-VectorRefusal([string]$ModelFile, $Entry) {
+    # '' when this vector may be used with this model file, else why not.
+    $name = [IO.Path]::GetFileName($ModelFile)
+    # the licence guard: NVIDIA's NVFP4 and FP4-Local are under a licence that forbids bypassing the model's safety
+    # guardrails. This is code; the manifest only adds to it.
+    if ($name -match '(?i)nvidia|FP4-Local') { return "This model is NVIDIA's NVFP4, whose licence does not allow bypassing the model's safety guardrails." }
+    foreach ($t in @($Entry.never_use_with) + @($Entry.not_for)) {
+        if ($t -and $name -match ('(?i)' + (ConvertTo-LooseRegex ([string]$t)))) { return "The manifest says $($Entry.id) is not for $t." }
+    }
+    $shape = Get-ModelShape $ModelFile
+    if (-not $shape) { return "The hidden size and layer count of $name cannot be told from its file name, so no vector is offered for it." }
+    $g = $Entry.geometry
+    if ([int]$g.hidden_size -ne $shape.Hidden -or [int]$g.model_layers -ne $shape.Layers) {
+        return "$($Entry.id) is for a model $($g.hidden_size) wide with $($g.model_layers) layers; $($shape.Name) is $($shape.Hidden) wide with $($shape.Layers)."
+    }
+    $lc = @($g.layers_covered)
+    if ([int]$lc[0] -lt 0 -or [int]$lc[1] -gt $shape.Layers - 1) { return "$($Entry.id) covers layers $($lc[0]) to $($lc[1]), outside the model's $($shape.Layers) layers." }
+    if (-not (Find-VectorMeasurement $name $Entry)) { return "$($Entry.id) was not measured on weights like $name on Basalt, so it is not offered (its manifest entry names no matching measured_on with engine basalt)." }
+    return ''
+}
+
+function Get-VectorOffers([string]$ModelFile, $Vectors) {
+    # -> one row per manifest entry: @{ Entry; Refusal } (Refusal is '' when the vector may be used).
+    @($Vectors | ForEach-Object { [pscustomobject]@{ Entry = $_; Refusal = (Get-VectorRefusal $ModelFile $_) } })
+}
+
+function New-UncensorVariant($Cfg, [string]$File, $Entry, [string]$VectorFile, [int]$Port) {
+    # The variant of config $File (basalt-<name>.json): basalt-<name>-uncensored.json, a deep copy with its own alias and
+    # port and these engine keys in place of any control vector the original had. The model path stays as written: the
+    # variant lives in the same folder. -> @{ File; Cfg }
+    $base = [IO.Path]::GetFileNameWithoutExtension($File) -replace '^basalt-', '' -replace '-uncensored$', ''
+    $out = $Cfg | ConvertTo-Json -Depth 20 | ConvertFrom-Json
+    $m = @($out.models)[0]
+    $alias = [string]$m.alias
+    if (-not $alias) { $alias = $base }
+    $alias = ($alias -replace '-uncensored$', '') + '-uncensored'
+    if ($m.PSObject.Properties['alias']) { $m.alias = $alias } else { $m | Add-Member -NotePropertyName alias -NotePropertyValue $alias }
+    $keys = 'control-vector', 'control-vector-scaled', 'control-vector-layer-range', 'cvec-mode', 'cvec-dir'
+    foreach ($k in $keys) { if ($m.PSObject.Properties[$k]) { $m.PSObject.Properties.Remove($k) } }
+    if (-not $out.PSObject.Properties['engine']) { $out | Add-Member -NotePropertyName engine -NotePropertyValue ([pscustomobject]@{}) }
+    foreach ($k in $keys) { if ($out.engine.PSObject.Properties[$k]) { $out.engine.PSObject.Properties.Remove($k) } }
+    $a = $Entry.apply
+    $scale = ([double]$a.scale).ToString('0.0##', [Globalization.CultureInfo]::InvariantCulture)
+    $out.engine | Add-Member -NotePropertyName 'control-vector-scaled' -NotePropertyValue (($VectorFile -replace '\\', '/') + ':' + $scale)
+    $out.engine | Add-Member -NotePropertyName 'control-vector-layer-range' -NotePropertyValue @([int](@($a.layer_range)[0]), [int](@($a.layer_range)[1]))
+    $out.engine | Add-Member -NotePropertyName 'cvec-mode' -NotePropertyValue ([string]$a.mode)
+    $out.engine | Add-Member -NotePropertyName 'cvec-dir' -NotePropertyValue ([string]$a.dir)
+    if (-not $out.PSObject.Properties['server']) { $out | Add-Member -NotePropertyName server -NotePropertyValue ([pscustomobject]@{}) }
+    if ($out.server.PSObject.Properties['port']) { $out.server.port = $Port } else { $out.server | Add-Member -NotePropertyName port -NotePropertyValue $Port }
+    return @{ File = "basalt-$base-uncensored.json"; Cfg = $out }
+}
+
+function Get-VectorFolder {
+    # The Setup tab's Control vectors folder, else control-vectors on the Basalt folder's drive when it exists, else beside the model files.
+    $s = Clean-Path $ui.VectorBox.Text
+    if ($s) { return $s }
+    $root = Get-Root
+    if ($root -match '^[A-Za-z]:') {
+        $d = Join-Path $root.Substring(0, 3) 'control-vectors'
+        if (Test-Path -LiteralPath $d) { return $d }
+    }
+    return Join-Path (Split-Path -Parent (Get-ModelFolder)) 'control-vectors'
+}
+
+function Invoke-UncensoredVariant($Row) {
+    $folder = Get-VectorFolder
+    $box = { param($text, $buttons) [System.Windows.MessageBox]::Show($text, 'Uncensored variant', $buttons, 'Warning') }
+    $man = Read-VectorManifest $folder
+    if (-not $man.Found) {
+        [void](& $box ("There is no control-vector manifest in $folder.`n`n" + (@($man.Notes) -join "`n") + "`nSet the Control vectors folder on the Setup tab to a folder with manifest.json and the vectors it lists. This launcher ships no vector and fetches none.") 'OK')
+        return
+    }
+    $offers = @(Get-VectorOffers $Row.ModelFile $man.Vectors)
+    $ok = @($offers | Where-Object { -not $_.Refusal })
+    if (-not $ok) {
+        $why = @($offers | ForEach-Object { "- $($_.Entry.id): $($_.Refusal)" }) + @($man.Notes)
+        [void](& $box ("No vector is offered for $([IO.Path]::GetFileName($Row.ModelFile)).`n`n" + ($why -join "`n")) 'OK')
+        return
+    }
+    $entry = $ok[0].Entry
+    $vp = Join-Path $folder ([string]$entry.file)
+    if (-not (Test-Path -LiteralPath $vp)) {
+        [void](& $box ("$($entry.file) is not in $folder. This launcher does not fetch vectors: copy it there" + $(if ($entry.source.url) { " (the manifest's source: $($entry.source.url))" }) + '.') 'OK')
+        return
+    }
+    $sum = (Get-FileHash -LiteralPath $vp -Algorithm SHA256).Hash
+    if ($sum -ne ([string]$entry.sha256).ToUpper()) {
+        [void](& $box "$($entry.file) does not match the SHA-256 sum in the manifest, so nothing was written.`n`nfile:     $sum`nmanifest: $(([string]$entry.sha256).ToUpper())" 'OK')
+        return
+    }
+    $mo = Find-VectorMeasurement ([IO.Path]::GetFileName($Row.ModelFile)) $entry
+    $a = $entry.apply
+    $text = "Make an uncensored copy of $($Row.File)?`n`n" +
+        "Vector: $($entry.id) ($($entry.effect)), layers $(@($a.layer_range)[0]) to $(@($a.layer_range)[1]), $($a.mode), scale $($a.scale).`n" +
+        "Measured: $($mo.measured)`n" +
+        "Licence: $($entry.source.licence)`n" +
+        $(if ($entry.request_switch.basalt) { "Switch: $($entry.request_switch.basalt)`n" }) +
+        "`nRemoving refusals removes a safety behaviour: you are responsible for what the model writes with it on. The original config is not changed."
+    if ((& $box $text 'YesNo') -ne 'Yes') { return }
+    $v = New-UncensorVariant $Row.Cfg $Row.File $entry $vp (Get-FreePort)
+    $dest = Join-Path (Split-Path -Parent $Row.Path) $v.File
+    $verb = if (Test-Path -LiteralPath $dest) { 'Rebuilt' } else { 'Wrote' }
+    [IO.File]::WriteAllText($dest, ($v.Cfg | ConvertTo-Json -Depth 20), (New-Object Text.UTF8Encoding $false))
+    Read-Configs
+    Set-Status "$verb $($v.File), its own alias and port; the original is unchanged."
+}
+
 # ------------------------------------------------------------------------------------ models
 # Basalt's catalog (docs\models\models.json in its release: each model's Hugging Face repo), and the .basalt files in
 # that repo with their sizes from the Hugging Face API. A picked file downloads (curl.exe, resumable) and gets a config:
@@ -2035,6 +2240,7 @@ $ui.MinChk.IsChecked = [bool]$settings.Minimized
 $ui.OllamaChk.IsChecked = [bool]$settings.UnloadOllama
 $ui.StopAfterChk.IsChecked = [bool]$settings.StopAfter
 $ui.ModelBox.Text = [string]$settings.ModelFolder
+$ui.VectorBox.Text = [string]$settings.VectorFolder
 foreach ($v in @('(config)', '8192', '32768', '65536', '131072', '196608', '262144', '524288', '1048576')) { [void]$ui.CtxBox.Items.Add($v) }
 $ui.CtxBox.Text = $(if ($settings.Context) { $settings.Context } else { '(config)' })
 $ui.SpecBox.ItemsSource = @('(config)', '0 (off)') + @(2, 4, 8, 12, 16 | ForEach-Object { [string]$_ }); $ui.SpecBox.SelectedIndex = 0
@@ -2105,6 +2311,11 @@ $ui.ModelBrowse.Add_Click({
     $p = Select-Folder (Get-ModelFolder) 'Choose where the .basalt model files go'
     if ($p) { $ui.ModelBox.Text = $p; Show-SetupSteps }
 })
+$ui.VectorBrowse.Add_Click({
+    $p = Select-Folder (Get-VectorFolder) 'Choose the folder with manifest.json and the control vectors'
+    if ($p) { $ui.VectorBox.Text = $p }
+})
+$ui.UncensorBtn.Add_Click({ $row = Get-Selected; if ($row) { Invoke-UncensoredVariant $row } })
 $ui.SetupRefreshBtn.Add_Click({ $script:hw = $null; $script:basaltRel = $null; $script:relInfo = $null; Read-Configs; Show-SetupSteps })
 $ui.Tabs.Add_SelectionChanged({
     param($sender, $e)
@@ -2147,6 +2358,7 @@ $window.Add_Closing({
     $out = [ordered]@{
         BasaltHome    = Get-Root
         ModelFolder   = Clean-Path $ui.ModelBox.Text
+        VectorFolder  = Clean-Path $ui.VectorBox.Text
         ProjectFolder = Clean-Path $ui.FolderBox.Text
         Thinking      = [string]$ui.ThinkingBox.SelectedItem
         PlanThinking  = [string]$ui.PlanThinkingBox.SelectedItem
